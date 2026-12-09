@@ -388,8 +388,11 @@ def test_policy_and_open_endpoints_partition_every_route():
     # and introspection take the session token itself as the credential).
     # P2 added one: GET /api/runs/{run_id}/decision-log rides ``run:read`` at run
     # scope, the same key that already guards the board and the artifact list.
-    assert len(registered) == 157
-    assert len(gated) == 138
+    # P6 added one: POST /api/runs/{run_id}/footage-search imports clips into the
+    # run's assets, so it rides ``asset:write`` at run scope. It is gated, not
+    # open: a searched shot becomes a deliverable input.
+    assert len(registered) == 158
+    assert len(gated) == 139
     assert len(open_paths) == 19
 
 

@@ -22,7 +22,7 @@
 ## 核心特性
 
 **流水线与产物**
-- 10 条流水线：正式版 `avatar_spokesperson`（数字人口播，品牌广告 / 知识口播 / 商品种草），兼容键 `spokesperson_ad`（draft），以及 8 条 beta：`animated_explainer`、`source_clip_factory`、`screen_demo`、`hybrid_story`、`localization_dub`，和素材剪辑三条 —— `talking_head`（真人出镜素材）、`podcast_repurpose`（长音频）、`cinematic`（情绪剪辑 / 预告）
+- 11 条流水线：正式版 `avatar_spokesperson`（数字人口播，品牌广告 / 知识口播 / 商品种草），兼容键 `spokesperson_ad`（draft），以及 9 条 beta：`animated_explainer`、`source_clip_factory`、`screen_demo`、`hybrid_story`、`localization_dub`，素材剪辑三条 —— `talking_head`（真人出镜素材）、`podcast_repurpose`（长音频）、`cinematic`（情绪剪辑 / 预告），和 `documentary_montage`（本地素材库检索 → 蒙太奇成片，零 key）
 - Pipeline DSL v1：流水线定义随 run 落快照，事后改文件不影响历史 run
 - 产物 Schema Registry：`production_plan`、`spoken_script`、`shot_list`、`preflight_report`、`execution_plan`、`composition_graph` 等产物写入前校验，携带 `producer` / `lineage` / `derived_from` 血缘
 - Run 状态机：`pause` / `resume` / `cancel` / `rerun_stage` / `rerun_artifact` / `skip_optional_stage`，重跑允许从 `completed` 发起，下游已通过的关口按轮次重开
@@ -69,7 +69,7 @@
 ```text
                 ┌────────────────────────────────────────────┐
                 │           FastAPI (apps/api)               │
-   Web 工作台 ──▶  124 条路由 · 权限中间件 · 幂等 · 事件日志  │◀── SDK / CLI / 外部服务
+   Web 工作台 ──▶  126 条路由 · 权限中间件 · 幂等 · 事件日志  │◀── SDK / CLI / 外部服务
                 └───────┬────────────────────┬───────────────┘
                         │                    │
               ┌─────────▼────────┐  ┌────────▼─────────┐
@@ -129,6 +129,14 @@ Compose 网络内 API 连 `mysql:3306`；宿主机暴露 MySQL `3307`、API `180
 ```bash
 docker compose exec worker python -m apps.worker.background_jobs --once
 ```
+
+零密钥想直接跑「素材检索 → 蒙太奇出片」这条线（`documentary_montage`，不需要任何 provider 密钥）：
+
+```bash
+python scripts/materialize_sample_footage.py   # 用 FFmpeg 合成源生成 6 条样例片段，不联网
+```
+
+样例库入仓的只有 `footage_library/manifest.json`，片段是按需生成的二进制，细节见 `footage_library/README.md`。
 
 ## 第一个 Run（最小调用链）
 
@@ -317,8 +325,8 @@ apps/api/         FastAPI 应用（路由、中间件、领域逻辑）
 apps/worker/      后台作业 Worker（队列消费、provider 轮询、FFmpeg）
 apps/web/         内置 Web 工作台（无前端构建步骤的 FastAPI 页面）
 packages/         provider 适配器、权限、工具契约等领域包
-pipelines/        流水线 DSL 定义（10 条）
-tool_catalog/     运行时工具目录（29 个工具）
+pipelines/        流水线 DSL 定义（11 条）
+tool_catalog/     运行时工具目录（30 个工具）
 sdk/python/       Python SDK（零依赖）+ s2v CLI
 sdk/typescript/   TypeScript SDK
 examples/         curl / Python / TypeScript 端到端示例

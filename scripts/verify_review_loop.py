@@ -3529,8 +3529,8 @@ def verify_release(base_url: str) -> None:
     tools = call(base_url, "GET", "/api/tools")
     tool_keys = [entry.get("tool_key") for entry in tools]
     check(
-        "工具目录恰好 29 个且 tool_key 唯一（P5 三件增强工具在册）",
-        len(tools) == 29 and len(set(tool_keys)) == len(tool_keys),
+        "工具目录恰好 30 个且 tool_key 唯一（P5 三件增强工具 + P6 本地素材库在册）",
+        len(tools) == 30 and len(set(tool_keys)) == len(tool_keys),
         len(tools),
     )
 
@@ -3891,6 +3891,125 @@ def verify_selector_dimensions(base_url: str) -> None:
     )
 
 
+def verify_footage_search_and_montage(base_url: str) -> None:
+    """P6: a footage-led piece runs with no provider key.
+
+    Two things are worth proving on a live deployment. First, the search answer
+    is auditable: every candidate carries its licence, and an empty answer says
+    why it is empty instead of returning a bare list. Second, the montage is
+    reachable through the same edit-tools endpoint as every other local edit,
+    with its windows declared in the request rather than implied by asset order.
+    """
+
+    section("29. 素材检索与蒙太奇（P6）：零 key 出片 / 许可字段 / 窗口显式声明")
+    tools = call(base_url, "GET", "/api/tools")
+    library_tool = next(
+        (tool for tool in tools if tool.get("tool_key") == "local_footage_library"), None
+    )
+    check(
+        "工具目录在册本地素材库且能力为 asset_search",
+        bool(library_tool) and library_tool.get("capability") == "asset_search",
+        library_tool or [tool.get("tool_key") for tool in tools][:5],
+    )
+
+    pipelines = call(base_url, "GET", "/api/pipelines")
+    montage = next(
+        (entry for entry in pipelines if entry.get("pipeline_key") == "documentary_montage"),
+        None,
+    )
+    footage_stage = None
+    if montage:
+        footage_stage = next(
+            (stage for stage in montage.get("stages", []) if stage.get("stage_key") == "footage_search"),
+            None,
+        )
+    check(
+        "documentary_montage 在册，且 footage_search 是带 asset_search 的人工关口",
+        bool(footage_stage)
+        and footage_stage.get("requires_human_review") is True
+        and footage_stage.get("required_capabilities") == ["asset_search"],
+        footage_stage,
+    )
+
+    spec = call(base_url, "GET", "/openapi.json")
+    schemas = (spec.get("components", {}).get("schemas", {}) or {})
+    footage_schema = schemas.get("FootageSearchRequest") or {}
+    edit_schema = schemas.get("EditToolRequest") or {}
+    check(
+        "OpenAPI 暴露素材检索端点，且请求字段含许可白名单与导入开关",
+        "/api/runs/{run_id}/footage-search" in (spec.get("paths") or {})
+        and {"license_allowlist", "register_assets", "target_duration_seconds"}
+        <= set(footage_schema.get("properties") or {}),
+        sorted((footage_schema.get("properties") or {}).keys())[:8],
+    )
+    check(
+        "montage 操作与 segments 窗口字段都在契约里（窗口不由资产顺序隐含）",
+        "montage" in json.dumps(edit_schema.get("properties", {}).get("operation") or {})
+        and "segments" in (edit_schema.get("properties") or {}),
+        sorted((edit_schema.get("properties") or {}).keys())[-6:],
+    )
+
+    project = call(
+        base_url,
+        "POST",
+        "/api/projects",
+        {"title": f"素材检索验证 {datetime.now(UTC):%H:%M:%S}"},
+    )
+    run = call(
+        base_url,
+        "POST",
+        f"/api/projects/{project['project_id']}/runs",
+        {
+            "pipeline_key": "documentary_montage",
+            "raw_script": "秋天城市的夜",
+            "target_platform": "douyin",
+        },
+    )
+    run_id = run["run_id"]
+    search = call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/footage-search",
+        {"query": "渐变 平静", "limit": 3, "target_duration_seconds": 6},
+    )
+    report = (search.get("artifact") or {}).get("payload") or {}
+    check(
+        "检索返回 footprint 报告，且每个候选都带许可字段",
+        (search.get("artifact") or {}).get("artifact_type") == "footage_search_report"
+        and report.get("search_status") in {"ok", "empty"}
+        and all(item.get("license") for item in report.get("items", [])),
+        {
+            "status": report.get("search_status"),
+            "items": len(report.get("items", [])),
+            "licences": report.get("licences"),
+        },
+    )
+    check(
+        "空结果必须可解释：没有候选时要给出跳过 / 被过滤原因或说明",
+        bool(report.get("items"))
+        or bool(report.get("skipped"))
+        or bool(report.get("filtered_out"))
+        or bool(report.get("notes")),
+        {
+            "skipped": report.get("skipped"),
+            "filtered_out": report.get("filtered_out"),
+            "notes": report.get("notes"),
+        },
+    )
+
+    try:
+        call(
+            base_url,
+            "POST",
+            f"/api/runs/{run_id}/edit-tools",
+            {"operation": "montage"},
+        )
+        check("蒙太奇缺窗口被 API 拒绝（400）", False, "奇偶校验：应抛错")
+    except ApiError as exc:
+        check("蒙太奇缺窗口被 API 拒绝（400）", exc.status == 400, f"HTTP {exc.status} code={exc.code}")
+
+
+
 def _remaining_seconds(expires_at: str) -> float:
     moment = datetime.fromisoformat(expires_at)
     if moment.tzinfo is None:
@@ -3936,6 +4055,7 @@ def main() -> int:
         verify_decision_log(base_url)
         verify_pre_render_gate(base_url)
         verify_selector_dimensions(base_url)
+        verify_footage_search_and_montage(base_url)
 
         print("\n=== 可直接在浏览器打开的地址 ===")
         print(f"  {base_url}/dashboard                                  （审核收件箱）")

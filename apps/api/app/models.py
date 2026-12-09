@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ItemT = TypeVar("ItemT")
 
@@ -90,6 +90,9 @@ class EditOperation(StrEnum):
     COLOR_GRADE = "color_grade"
     LOUDNESS_NORMALIZE = "loudness_normalize"
     PICTURE_IN_PICTURE = "picture_in_picture"
+    # P6 montage: ordered trimmed windows concatenated into one finished piece.
+    # Uses the same endpoint; ``segments`` carries the per-window in/out points.
+    MONTAGE = "montage"
 
 
 class ProviderCredentialStatus(StrEnum):
@@ -1870,6 +1873,14 @@ class EditVariantRequest(BaseModel):
     asset_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class EditSegmentRequest(BaseModel):
+    """One window of a montage: which asset, from where, for how long."""
+
+    source_asset_id: str = Field(min_length=1, max_length=64)
+    start_seconds: float = Field(default=0.0, ge=0.0)
+    duration_seconds: float | None = Field(default=None, gt=0.0)
+
+
 class EditToolRequest(BaseModel):
     stage_run_id: str | None = None
     operation: EditOperation
@@ -1900,7 +1911,45 @@ class EditToolRequest(BaseModel):
     pip_scale: float = Field(default=0.3, ge=0.05, le=0.9)
     pip_margin: int = Field(default=48, ge=0)
     variants: list[EditVariantRequest] = Field(default_factory=list)
+    # P6 montage windows, in timeline order. Required for ``montage`` and
+    # ignored everywhere else, but declared here so the HTTP layer cannot drop
+    # it before the store sees it (the 1.0.3 RunCreate lesson). Capped because
+    # N windows means N ffmpeg inputs and one filtergraph: 64 cuts is already a
+    # long montage, and an unbounded list turns a bad request into a hung worker.
+    segments: list[EditSegmentRequest] = Field(default_factory=list, max_length=64)
     asset_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class FootageSearchRequest(BaseModel):
+    """Search the local footage library and register the matches as run assets.
+
+    ``license_allowlist`` is not a nicety: a production that cannot state the
+    licence of a shot cannot ship it, so the filter lives in the request rather
+    than in a reviewer's head.
+    """
+
+    stage_run_id: str | None = None
+    query: str = Field(default="", max_length=300)
+    tags: list[str] = Field(default_factory=list, max_length=16)
+    limit: int = Field(default=6, ge=1, le=24)
+    target_duration_seconds: float | None = Field(default=None, gt=0.0, le=3600.0)
+    aspect_ratio: str | None = Field(default=None, max_length=16)
+    license_allowlist: list[str] = Field(default_factory=list, max_length=16)
+    register_assets: bool = True
+
+    @model_validator(mode="after")
+    def require_a_narrowing_condition(self) -> "FootageSearchRequest":
+        """Refuse "search for everything".
+
+        The catalogue used to advertise ``query`` as required while the request
+        model accepted it empty, in which case the library listed itself. Both
+        are now the same rule: a query or at least one tag, so a search always
+        states what it was looking for and the answer can be checked against it.
+        """
+
+        if not self.query.strip() and not any(tag.strip() for tag in self.tags):
+            raise ValueError("provide a non-empty query or at least one tag")
+        return self
 
 
 class AssetAccessLink(BaseModel):

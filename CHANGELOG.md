@@ -17,6 +17,77 @@
 
 ### Added
 
+- **素材检索与纪录片蒙太奇**（P6，零 key 出片；工具目录 29 → 30，流水线 10 → 11）：
+  - 新包 `packages/footage_kit`：manifest 驱动、离线、确定性检索。关键词与标签**字面匹配**
+    （不做 embedding / 向量索引），打分权重公开可复算：标签命中 8 / 标题 3 / 描述 1 /
+    整句命中 6、3 / 时长契合 3；排序按 `(-score, footage_id)`，同一 query 永远同一顺序。
+  - 新工具 `local_footage_library`（新能力类 `asset_search`，`local`，无环境变量）：
+    `footage_library/manifest.json` 是唯一契约，每条素材**必须**声明 `license`；
+    CC-BY 系列缺 `attribution` 直接加载失败。文件缺失的条目进 `skipped` 并带原因，
+    不静默消失。
+  - 新端点 `POST /api/runs/{run_id}/footage-search`（`asset:write` / run 范围）：
+    检索 → 把匹配素材按「复制 + 记来源」导入为 run 资产（`footage_clip`，带
+    license / attribution / source_url / score / matched_terms）→ 落
+    `footage_search_report` 产物（含 `source_assets`，下游 `media-analysis` 可直接指认它）。
+    同一素材重复检索复用既有资产，不重复导入。
+  - `edit-tools` 新增 `montage` 操作：`EditToolRequest.segments` 显式声明每段窗口
+    （`source_asset_id` + `start_seconds` + `duration_seconds`），FFmpeg 逐段 trim 后
+    归一化画布与帧率再 concat；产物 `asset_type` 为 `rendered_video`，可被发布阶段直接包装。
+  - 新流水线 `documentary_montage`（beta，7 阶段 / 2 道人工关口）：intake →
+    **footage_search（关口：选片 + 许可）** → analysis → edit → export_clips →
+    **final_review（关口：字幕与署名对得上许可）** → publish。**不声明 `tts` / `avatar_video`**：
+    这条线不做旁白，声明了就是承诺兑现不了的事。
+  - 样例素材 `footage_library/manifest.json`（6 条合成片段，`license: generated-sample`，
+    明确标注非 stock）；`scripts/materialize_sample_footage.py` 用 FFmpeg lavfi 按需生成，
+    仓库不存二进制。
+  - 门禁新增第 29 节（6 项：工具与能力在册 / 产线关口 / 契约暴露 / 检索实跑带许可 /
+    空结果可解释 / 蒙太奇缺窗口 400）；第 25 节工具钉值 29 → 30，总项数 421 → 427 / 425 → 431。
+  - 无新表、无迁移、无新错误码；OpenAPI 125 → 126 path / 157 → 158 operation。
+
+### Fixed
+
+- **manifest 写错不再让整站 500**：`DatabaseStore` 是**每请求**构造的，而
+  `FootageLibrary.load_optional()` 在 manifest 存在但不合法时抛异常，异常从依赖层
+  冒出，所有用到 store 的端点都变成 500。现在「缺 manifest」与「manifest 写错」
+  同样降级为 `search_status: "unavailable"` 并把解析错误写进 `notes`；严格语义留在
+  `load()`。**越是严格的许可校验，越不能把一次笔误升级成整站故障。**
+- **时长目标不再替零命中素材背书**：候选门槛原本是 `score > 0`，而时长契合会无条件
+  加分，于是「关键词一个都没命中」的素材照样以 `duration-fit: 1.00` 进候选。门槛改为
+  「有关键词/标签时必须命中至少一个词」；时长只做同分排序。
+- **被过滤器筛掉的条目不再静默消失**：`aspect_ratio` 与 `license_allowlist` 命中的
+  条目原本既不进候选也不进 `skipped`，空结果还怪「关键词是字面匹配」——归因错了。
+  报告新增 `filtered_out`（逐条带 `aspect_ratio_filtered:` / `license_filtered:` 原因）
+  与 `unmatched_entries`（比对过但没命中的条数），空结果的 `notes` 按真实原因生成。
+- **标签与许可在两侧用同一个归一化函数**：查询侧原本把 `_` 折成 `-`，manifest 侧只
+  转小写，于是标签 `b_roll` 用自己的名字查不到；同样的不对称让 `CC BY 4.0` 躲过
+  `cc-by-4.0` 白名单——报告还会怪关键词。现在 `normalize_token()` 同时用于标签装载、
+  查询词、白名单比对与 CC-BY 判定，`ATTRIBUTION_LICENCE_PREFIXES` 只留归一化后的形式。
+- **manifest 不再每请求重解析**：`DatabaseStore` 每请求构造库，意味着每个 HTTP 调用都
+  重读重校验整份 manifest。改为按 `(路径, mtime_ns, 大小)` 缓存解析结果（含「不合法」
+  这一结果），文件一改就失效；每进程只留最近 8 份。
+- **蒙太奇窗口不再超出素材而无声截短**：批了 3 秒、素材只剩 1 秒时，原本静默交付
+  1 秒。现在起点越过素材末尾直接拒绝（`montage segment N starts at … but … is only …`），
+  超过剩余长度则夹取并记录 `montage_window_adjustments`（请求值 / 交付值 / 素材时长），
+  同时给 `montage_windows_clamped_to_clip_length` 警告。
+- **蒙太奇丢音轨要说明白**：`montage` 是纯画面（`-an` + `a=0`），而档案素材常带同期声。
+  产物 metadata 现在写 `montage_audio: "dropped"`，报告警告
+  `montage_audio_dropped`——让审核者能区分「我们没做声音」和「素材本来没声音」。
+- **检索必须说明它在找什么**：工具目录把 `query` 写成必填，而请求模型接受空字符串，
+  空查询会把整库列出来。现在 `query` 或至少一个 `tags` 必须给出（`provide a non-empty
+  query or at least one tag`），目录的 `required` 改为 `[]` 并在字段说明里写清这条联合约束。
+- **浏览模式的 `reason` 说了真话**：无关键词也无时长目标时，排序其实是 `footage_id`，
+  原来却写 `listed by duration fit`。现在分三种：命中词 / 只有时长契合 / 按 id 排序。
+- **素材资产复用键加上 `library_key`**：原本只按 `footage_id`，换库后同 id 会复用上一
+  个库的字节与许可。改按 `(library_key, footage_id)` 复用。
+- **`segments` 有上限**：`EditToolRequest.segments` 加 `max_length=64`——N 段等于 N 个
+  ffmpeg 输入加一条 filtergraph，无上限会把写错的请求变成卡住的 worker。
+- **蒙太奇的测试补上它存在的理由**：新增一竖一横、25/30fps 混剪，断言输出统一为
+  320×180；另补窗口越界拒绝、夹取记录、跨库不复用、窗口数上限、空查询拒绝的测试。
+
+## [1.0.4] — 未发布（待部署验证后定日期）
+
+### Added
+
 - **增强类工具**（P5，工具目录 26 → 29，全部本地 FFmpeg 实现）：
   - `ffmpeg_color_grade`（新能力类 `color_grading`）：五个命名预设 + 强度旋钮，
     `eq` + `colorbalance` 滤镜链。

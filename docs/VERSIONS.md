@@ -10,6 +10,103 @@
 
 ---
 
+## 1.0.5 — 未发布
+
+**素材检索与纪录片蒙太奇：不接任何付费生成模型，也能用有许可的素材出片。**
+
+前几版把「生成」这条线做厚了，但素材剪辑那几条线一直缺最后一环：`clip_selection`
+只是目录里的名字，没有实现；`documentary_montage` 连定义都还没有。本版补上这一环，
+而且刻意把它做成**离线**的——检索是字面匹配，出片是 FFmpeg，全程零 API key。
+
+### 新增能力：本地素材库（29 → 30 工具，10 → 11 条流水线）
+
+| 件 | 做什么 |
+| --- | --- |
+| `packages/footage_kit` | manifest 驱动的检索：关键词 + 标签字面匹配，打分权重公开；同一 query 永远同一排序 |
+| `local_footage_library` | 能力类 `asset_search`，`local` 运行时，无环境变量；manifest 每条素材**必须**声明 `license` |
+| `POST /api/runs/{id}/footage-search` | 检索 → 导入为 run 资产（`footage_clip`，带 license / attribution / score / matched_terms）→ 落 `footage_search_report` |
+| `documentary_montage` | 7 阶段 / 2 道关口：检索选片 → 分析 → 剪辑方案 → 蒙太奇渲染 → 终审 → 打包 |
+
+### 许可不是装饰
+
+- manifest 里缺 `license` 的条目**加载失败**，不是「默认无版权」；
+- CC-BY 系列缺 `attribution` 同样加载失败——不可署名的素材不能用；
+- 检索请求可带 `license_allowlist`，把「这片子只能用什么许可」写进请求而不是记在脑子里；
+- 报告逐条列出 `licences` 与 `attribution_required_for`，终审关口的审核项就是
+  「字幕与署名对得上许可」。
+
+### 蒙太奇：窗口显式声明
+
+`edit-tools` 新增 `montage` 操作，`EditToolRequest.segments` 按时间线顺序声明每段
+（`source_asset_id` + `start_seconds` + `duration_seconds`）。**窗口不靠资产顺序隐含**，
+因为「第几段是哪个镜头」正是最容易出错、也最需要被审计的一步。
+
+渲染时逐段 trim，再统一缩放/补边到同一画布、同一帧率后 concat——不同来源的镜头
+几何与帧率本来就不一致，不归一化直接拼，后半段会花屏或冻帧。
+
+成片是**纯画面**：产物 metadata 写 `montage_audio: "dropped"` 并给
+`montage_audio_dropped` 警告。档案素材常带同期声，报告不写清楚，审核者就无法区分
+「这一版没做声音」和「素材本来没有声音」。
+
+### 说清楚「没有」
+
+`documentary_montage` **不声明 `tts`、不声明 `avatar_video`**。这条线不做旁白，
+声明了就是承诺兑现不了的事——P3 的渲染前校验存在的原因。配乐、字幕、调色全部是
+可选能力，缺省时在剪辑方案里记为「无」，不假装做过。
+
+### 样例素材
+
+`footage_library/manifest.json` 登记 6 条合成片段，许可写成 `generated-sample`，
+描述里明说「非 stock」。仓库不存二进制：`scripts/materialize_sample_footage.py`
+用 FFmpeg lavfi 按需生成（约 4 秒）。要换成自己的素材，改 manifest 即可。
+
+### 发布前修掉的缺陷
+
+这一版自审时抓到一批，均已修并补了测试。
+
+**必修改正：**
+
+- **manifest 写错曾让整站 500**。`DatabaseStore` 每请求构造，`load_optional()`
+  遇到「存在但不合法的 manifest」会抛异常，异常从依赖层冒出，所有用到 store 的端点
+  一起 500。现在缺文件与写错同待遇：降级为 `unavailable`，解析错误进 `notes`；
+  严格语义只留在 `load()`。**许可校验越严格，越不能把一次笔误升级成整站故障。**
+- **时长目标曾替零命中素材背书**。候选门槛是 `score > 0`，时长契合无条件加分，
+  于是关键词一个都没命中的素材照样以 `duration-fit: 1.00` 进候选。改为「有关键词
+  时必须命中至少一个词」，时长只做同分排序。
+- **被过滤器筛掉的条目曾静默消失**。画幅与许可白名单筛掉的条目不进候选也不进
+  `skipped`，空结果却把原因归到「关键词是字面匹配」。报告新增 `filtered_out`
+  （带 `aspect_ratio_filtered:` / `license_filtered:`）与 `unmatched_entries`，
+  空结果的说明按真实原因生成。
+
+**评审跟进：**
+
+- **归一化两侧同源**。`normalize_token()` 现在同时用于标签装载、查询词、许可白名单
+  比对与 CC-BY 判定：查询侧折 `_`→`-` 而 manifest 侧不折，曾让标签 `b_roll` 用自己
+  的名字查不到，也让 `CC BY 4.0` 躲过 `cc-by-4.0` 白名单。空白与下划线折叠成 `-`，
+  标题/描述仍按子串匹配（折空白会拆掉 `calm dawn`），所以只有下划线替换共享。
+- **manifest 按 mtime 缓存**。键是 `(路径, mtime_ns, 大小)`，连「不合法」这个结果
+  也缓存——每请求重解析整份 manifest 是每请求构造 store 的直接代价。
+- **蒙太奇窗口的两条纪律**：起点越过素材末尾**拒绝**；时长超过剩余长度**夹取并
+  记录** `montage_window_adjustments`（请求值 / 交付值 / 素材时长）+ 警告
+  `montage_windows_clamped_to_clip_length`。原先两件事都静默发生，片子就是比窗口
+  之和短。
+- **丢音轨要写在报告里**：`montage_audio: "dropped"` + `montage_audio_dropped` 警告。
+  档案素材常带同期声，「我们没做声音」和「素材没有声音」必须能分开。
+- **检索必须说明在找什么**：`query` 或至少一个 `tags` 必填（工具目录的 `required`
+  原先写着 `query` 必填，请求模型却接受空串并列出整库）。浏览模式下 `reason` 也不再
+  假称「按时长排序」——那时排序其实是 id。
+- **素材资产复用键带 `library_key`**：换库后同 `footage_id` 不再复用上一个库的字节与许可。
+- **`segments` 上限 64**：N 段等于 N 个 ffmpeg 输入 + 一条 filtergraph。
+- **测试补上蒙太奇存在的理由**：一竖一横、25/30fps 混剪断言统一画布，另覆盖窗口
+  越界、夹取记录、跨库不复用、窗口上限、空查询拒绝。
+
+### 未变更项
+
+无新表、无迁移、无新错误码。新增一个端点（OpenAPI 125 → 126 path / 157 → 158 operation），
+其余字段全部为增量。
+
+---
+
 ## 1.0.4 — 未发布
 
 **增强类工具：调色 / 响度归一 / 画中画，全部本地 FFmpeg 实现。**

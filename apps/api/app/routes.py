@@ -62,6 +62,7 @@ from apps.api.app.models import (
     ExternalIntegration,
     ExternalIntegrationCreate,
     ExternalIntegrationUpdate,
+    FootageSearchRequest,
     HtmlCanvasPreviewRequest,
     IdempotencyKeyEntry,
     ImageGenerateRequest,
@@ -1777,6 +1778,27 @@ def analyze_source_media(
     if result is None:
         raise HTTPException(status_code=404, detail="run not found")
     return result
+
+
+@router.post("/runs/{run_id}/footage-search")
+def search_footage(
+    run_id: str,
+    payload: FootageSearchRequest,
+    store: StoreDep,
+) -> dict:
+    try:
+        result = store.search_run_footage(run_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    invocation, assets, artifact, search_report = result
+    return {
+        "invocation": invocation.model_dump(),
+        "assets": [asset.model_dump() for asset in assets],
+        "artifact": artifact.model_dump(),
+        "search": search_report,
+    }
 
 
 @router.get("/runs/{run_id}/assets")

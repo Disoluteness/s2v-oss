@@ -1,0 +1,509 @@
+{
+  "dsl_version": "1.0",
+  "pipeline_key": "documentary_montage",
+  "display_name": "Documentary Montage",
+  "description": "Build a footage-led piece from a licensed archive: search the local footage library by keyword and tag, approve the shots and their credits, probe what they actually contain, then cut a montage. Runs with no provider keys — narration, music and grading are optional and are recorded as absent rather than faked.",
+  "version": "0.1.0",
+  "category": "documentary",
+  "status": "beta",
+  "default_language": "zh-CN",
+  "entrypoint_stage_key": "intake",
+  "supported_platforms": [
+    "douyin",
+    "xiaohongshu",
+    "bilibili",
+    "youtube",
+    "wechat_channels",
+    "generic"
+  ],
+  "supported_aspect_ratios": [
+    "16:9",
+    "9:16",
+    "1:1"
+  ],
+  "required_capabilities": [
+    "asset_search",
+    "media_analysis",
+    "video_editing",
+    "storage"
+  ],
+  "optional_capabilities": [
+    "speech_to_text",
+    "subtitle_generation",
+    "color_grading",
+    "audio_processing",
+    "music_generation",
+    "video_composition"
+  ],
+  "artifact_contracts": {
+    "intake_brief": {
+      "schema_key": "intake_brief.v1",
+      "description": "Topic, search keywords, target duration, aspect ratio, and the licence policy the piece must respect."
+    },
+    "footage_search_report": {
+      "schema_key": "footage_search_report.v1",
+      "description": "Ranked library matches with per-clip licence and attribution, the fixed scoring reason, and the assets imported into the run."
+    },
+    "media_analysis_report": {
+      "schema_key": "media_analysis_report.v1",
+      "description": "What the approved clips actually contain: duration, geometry, frame samples, and any analysis notes."
+    },
+    "clip_candidate_list": {
+      "schema_key": "clip_candidate_list.v1",
+      "description": "Approved shots with in/out windows and their position in the piece."
+    },
+    "edit_plan": {
+      "schema_key": "edit_plan.v1",
+      "description": "Timeline order, per-shot windows, grade intent, and an explicit record of narration, music and subtitles when those are absent."
+    },
+    "clip_export_manifest": {
+      "schema_key": "clip_export_manifest.v1",
+      "description": "The rendered montage asset and the per-window render metadata."
+    },
+    "review_notes": {
+      "schema_key": "review_notes.v1",
+      "description": "Human review outcome, including whether the credits in the package match the licences in the report."
+    },
+    "publish_package": {
+      "schema_key": "publish_package.v1",
+      "description": "Downloadable montage with credit list and access metadata."
+    }
+  },
+  "metadata": {
+    "clean_room": true,
+    "roadmap_version": "P6",
+    "product_surface": "script_to_video_service",
+    "strategy_document": "docs/pipeline-strategies/documentary_montage.md",
+    "supported_use_cases": [
+      "archive_montage",
+      "topic_explainer_broll",
+      "brand_mood_reel",
+      "licence_cleared_recap"
+    ],
+    "selection_model": "keyword_and_tag",
+    "migration_policy": "Beta line. Search is literal and offline by design; no embedding index, no provider key. Narration and music are optional and must be recorded as absent when unavailable."
+  },
+  "stages": [
+    {
+      "stage_key": "intake",
+      "display_name": "Topic Intake",
+      "description": "Normalize the topic, the search keywords, the target duration, the aspect ratio, and the licence policy (which licences are acceptable for this piece).",
+      "order": 1,
+      "depends_on_stage_keys": [],
+      "input_artifacts": [],
+      "output_artifacts": [
+        {
+          "artifact_type": "intake_brief",
+          "schema_key": "intake_brief.v1"
+        }
+      ],
+      "tool_requirements": [],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Brief states the topic, search keywords, target duration, aspect ratio and licence policy."
+      ],
+      "required_input_artifacts": [],
+      "output_artifact_types": [
+        "intake_brief"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [],
+      "requires_human_review": false,
+      "timeout_seconds": 120
+    },
+    {
+      "stage_key": "footage_search",
+      "display_name": "Footage Search and Licence Review",
+      "description": "Search the local footage library by keyword and tag, import the matches into the run, and stop for a human to check two things a search cannot: are these the right shots, and may we actually use them. Nothing downstream starts until the report is approved.",
+      "order": 2,
+      "depends_on_stage_keys": [
+        "intake"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "intake_brief",
+          "schema_key": "intake_brief.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "footage_search_report",
+          "schema_key": "footage_search_report.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "asset_search",
+          "required": true,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "shot relevance to the topic",
+          "licence and attribution complete",
+          "shot variety",
+          "total duration supports the target",
+          "aspect ratio and platform fit"
+        ],
+        "success_criteria": [
+          "The report lists every shot with its licence and attribution, or states explicitly that nothing matched."
+        ]
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Footage report records ranked shots, licences, attributions and imported asset ids."
+      ],
+      "required_input_artifacts": [
+        "intake_brief"
+      ],
+      "output_artifact_types": [
+        "footage_search_report"
+      ],
+      "required_capabilities": [
+        "asset_search"
+      ],
+      "optional_capabilities": [],
+      "requires_human_review": true,
+      "timeout_seconds": 300
+    },
+    {
+      "stage_key": "analysis",
+      "display_name": "Clip Analysis",
+      "description": "Probe the approved clips and sample frames, so the cut is based on what the footage contains rather than on what its title claimed. When an archival clip carries speech, transcription is optional and its absence is recorded.",
+      "order": 3,
+      "depends_on_stage_keys": [
+        "footage_search"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "footage_search_report",
+          "schema_key": "footage_search_report.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "media_analysis_report",
+          "schema_key": "media_analysis_report.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "media_analysis",
+          "required": true,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        },
+        {
+          "capability": "speech_to_text",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Analysis report records geometry, duration and frame samples for every approved clip, plus transcript availability."
+      ],
+      "required_input_artifacts": [
+        "footage_search_report"
+      ],
+      "output_artifact_types": [
+        "media_analysis_report"
+      ],
+      "required_capabilities": [
+        "media_analysis"
+      ],
+      "optional_capabilities": [
+        "speech_to_text"
+      ],
+      "requires_human_review": false,
+      "timeout_seconds": 900
+    },
+    {
+      "stage_key": "edit",
+      "display_name": "Montage Plan",
+      "description": "Lay out the shot order and per-shot in/out windows against the target duration, and state plainly what is not there: no narration, no music, no grade — rather than describing a grade that will not happen.",
+      "order": 4,
+      "depends_on_stage_keys": [
+        "analysis"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "footage_search_report",
+          "schema_key": "footage_search_report.v1"
+        },
+        {
+          "artifact_type": "media_analysis_report",
+          "schema_key": "media_analysis_report.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "edit_plan",
+          "schema_key": "edit_plan.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "subtitle_generation",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        },
+        {
+          "capability": "color_grading",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        },
+        {
+          "capability": "audio_processing",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        },
+        {
+          "capability": "music_generation",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Edit plan records the shot order, per-shot windows, and an explicit absent/present note for narration, music, subtitles and grade."
+      ],
+      "required_input_artifacts": [
+        "footage_search_report",
+        "media_analysis_report"
+      ],
+      "output_artifact_types": [
+        "edit_plan"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [
+        "subtitle_generation",
+        "color_grading",
+        "audio_processing",
+        "music_generation"
+      ],
+      "requires_human_review": false,
+      "timeout_seconds": 300
+    },
+    {
+      "stage_key": "export_clips",
+      "display_name": "Render Montage",
+      "description": "Cut the approved windows and concatenate them into one finished piece through the edit-tools montage operation. Every window is normalized to one canvas and frame rate before the cut, so clips from different sources do not tear or freeze.",
+      "order": 5,
+      "depends_on_stage_keys": [
+        "edit"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "footage_search_report",
+          "schema_key": "footage_search_report.v1"
+        },
+        {
+          "artifact_type": "edit_plan",
+          "schema_key": "edit_plan.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "clip_export_manifest",
+          "schema_key": "clip_export_manifest.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "video_editing",
+          "required": true,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "stage_manifest",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage_tool"
+      },
+      "success_criteria": [
+        "A rendered_video asset exists and its window list matches the approved report."
+      ],
+      "required_input_artifacts": [
+        "footage_search_report",
+        "edit_plan"
+      ],
+      "output_artifact_types": [
+        "clip_export_manifest"
+      ],
+      "required_capabilities": [
+        "video_editing"
+      ],
+      "optional_capabilities": [],
+      "requires_human_review": false,
+      "timeout_seconds": 1800
+    },
+    {
+      "stage_key": "final_review",
+      "display_name": "Final Montage Review",
+      "description": "Review the cut against its own promise: the credits in the package must match the licences in the footage report, and the piece must not claim narration or music it does not have.",
+      "order": 6,
+      "depends_on_stage_keys": [
+        "export_clips"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "clip_export_manifest",
+          "schema_key": "clip_export_manifest.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "review_notes",
+          "schema_key": "review_notes.v1"
+        }
+      ],
+      "tool_requirements": [],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "cut points and pacing",
+          "credits match licences",
+          "no claimed narration or music that is absent",
+          "platform fit",
+          "rights cleared for the target channel"
+        ],
+        "success_criteria": [
+          "Final montage is approved, or concrete fixes are recorded with the shots they apply to."
+        ]
+      },
+      "dispatch_policy": {
+        "mode": "human_gate",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Review notes record approval or the exact shots and credits to fix."
+      ],
+      "required_input_artifacts": [
+        "clip_export_manifest"
+      ],
+      "output_artifact_types": [
+        "review_notes"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [],
+      "requires_human_review": true,
+      "skippable": true,
+      "skip_policy": {
+        "allowed_when": "clip_export_manifest_exists",
+        "reason_required": true,
+        "creates_artifact": "review_notes"
+      },
+      "timeout_seconds": 86400
+    },
+    {
+      "stage_key": "publish",
+      "display_name": "Package Montage",
+      "description": "Create the package: the rendered file, the access link, and the credit list that the licences in the footage report require.",
+      "order": 7,
+      "depends_on_stage_keys": [
+        "final_review"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "clip_export_manifest",
+          "schema_key": "clip_export_manifest.v1"
+        },
+        {
+          "artifact_type": "review_notes",
+          "schema_key": "review_notes.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "publish_package",
+          "schema_key": "publish_package.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "storage",
+          "required": true,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "stage_manifest",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage_tool"
+      },
+      "success_criteria": [
+        "Publish package carries the rendered montage, its access link, and the required credit list."
+      ],
+      "required_input_artifacts": [
+        "clip_export_manifest",
+        "review_notes"
+      ],
+      "output_artifact_types": [
+        "publish_package"
+      ],
+      "required_capabilities": [
+        "storage"
+      ],
+      "optional_capabilities": [],
+      "requires_human_review": false,
+      "timeout_seconds": 600
+    }
+  ]
+}

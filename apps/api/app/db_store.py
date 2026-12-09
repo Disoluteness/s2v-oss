@@ -122,6 +122,7 @@ from apps.api.app.models import (
     ExternalIntegrationCreate,
     ExternalIntegrationStatus,
     ExternalIntegrationUpdate,
+    FootageSearchRequest,
     HtmlCanvasPreviewRequest,
     IdempotencyKeyEntry,
     ImageGenerateRequest,
@@ -296,7 +297,8 @@ from packages.agent_runner.runner import RuleBasedAgentRunner
 from packages.canvas_renderer_kit import HtmlCanvasRenderer, HtmlCanvasRenderRequest
 from packages.compose_kit import FfmpegComposeRequest, FfmpegComposeWorker
 from packages.composition_kit import build_composition_graph
-from packages.edit_kit import FfmpegEditRequest, FfmpegEditResult, FfmpegEditWorker
+from packages.edit_kit import FfmpegEditRequest, FfmpegEditResult, FfmpegEditWorker, FfmpegSegment
+from packages.footage_kit import FootageLibrary
 from packages.media_analysis_kit import FfmpegMediaAnalysisResult, FfmpegMediaAnalyzer
 from packages.orchestration_kit import build_stage_execution_manifest
 from packages.orchestration_kit.error_taxonomy import ErrorClassification, classify_error
@@ -405,6 +407,7 @@ class DatabaseStore:
         edit_worker: FfmpegEditWorker | None = None,
         media_analyzer: FfmpegMediaAnalyzer | None = None,
         script_screening_parser: ScriptScreeningRoomParser | None = None,
+        footage_library: FootageLibrary | None = None,
     ) -> None:
         self.session = session
         self.pipeline_loader = pipeline_loader or PipelineLoader()
@@ -477,6 +480,11 @@ class DatabaseStore:
         self.canvas_renderer = canvas_renderer or HtmlCanvasRenderer()
         self.quality_runner = quality_runner or QualityGateRunner()
         self.edit_worker = edit_worker or FfmpegEditWorker()
+        # P6: this is built per request, so neither a missing manifest nor a
+        # malformed one may raise here — both degrade to an explicit
+        # "unavailable" search answer instead of 500ing every endpoint that
+        # touches the store.
+        self.footage_library = footage_library or FootageLibrary.load_optional()
         self.media_analyzer = media_analyzer or FfmpegMediaAnalyzer()
         self.script_screening_parser = script_screening_parser or ScriptScreeningRoomParser()
 
@@ -6500,6 +6508,205 @@ class DatabaseStore:
         self.session.commit()
         return invocation, asset
 
+    def search_run_footage(
+        self,
+        run_id: str,
+        payload: FootageSearchRequest,
+    ) -> tuple[ToolInvocation, list[Asset], Artifact, dict[str, Any]] | None:
+        """Search the local footage library and register the matches as assets.
+
+        The report is the artefact a reviewer approves, so it carries the two
+        things a licence review actually asks: which licence each shot is under,
+        and who must be credited. Assets are imported rather than linked, per the
+        project's reuse rule (copy the bytes, record where they came from).
+        """
+
+        run = self.runs.get_run(run_id)
+        if run is None:
+            return None
+        search = self.footage_library.search(
+            query=payload.query,
+            tags=payload.tags,
+            limit=payload.limit,
+            target_duration_seconds=payload.target_duration_seconds,
+            aspect_ratio=payload.aspect_ratio,
+            license_allowlist=payload.license_allowlist,
+        )
+        stage_run_id = payload.stage_run_id or self._stage_run_id(run_id, "footage_search")
+        invocation = self.tool_invocations.create_invocation(
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            tool_key="local_footage_library",
+            provider="local",
+            request_payload=payload.model_dump(),
+            status=ToolInvocationStatus.RUNNING,
+            cost=0.0,
+        )
+        try:
+            # Keyed by (library, footage id), not by id alone: a run that
+            # switches libraries must not reuse the old library's bytes just
+            # because both call the shot "clip_a".
+            existing = {
+                (asset.asset_metadata.get("library_key"), asset.asset_metadata.get("footage_id")): (
+                    asset
+                )
+                for asset in self.assets.list_assets(run_id)
+                if asset.asset_type == "footage_clip"
+            }
+            assets: list[Asset] = []
+            items: list[dict[str, Any]] = []
+            for match in search.candidates:
+                entry = self.footage_library.entry(match.footage_id)
+                if entry is None:
+                    continue
+                asset = existing.get((search.library_key, match.footage_id))
+                reused = asset is not None
+                if asset is None and payload.register_assets:
+                    asset = self._create_generated_asset(
+                        run_id=run_id,
+                        stage_run_id=stage_run_id,
+                        asset_type="footage_clip",
+                        provider="local_footage_library",
+                        tool_key="local_footage_library",
+                        filename=Path(entry.file).name,
+                        content=self.footage_library.read_bytes(entry),
+                        mime_type=mimetypes.guess_type(entry.file)[0] or "video/mp4",
+                        duration_ms=round(entry.duration_seconds * 1000),
+                        width=entry.width,
+                        height=entry.height,
+                        asset_metadata={
+                            "footage_id": entry.footage_id,
+                            "title": entry.title,
+                            "tags": list(entry.tags),
+                            # ``media_type`` is what media analysis probes on; a
+                            # footage clip without it is silently skipped there.
+                            "media_type": "video",
+                            "role": "footage",
+                            "license": entry.license,
+                            "attribution": entry.attribution,
+                            "attribution_required": entry.attribution_required,
+                            "source_url": entry.source_url,
+                            "library_key": search.library_key,
+                            "search_query": payload.query,
+                            "score": match.score,
+                            "matched_terms": list(match.matched_terms),
+                            "tool_invocation_id": invocation.invocation_id,
+                        },
+                    )
+                if asset is not None:
+                    assets.append(asset)
+                items.append(
+                    {
+                        **match.model_dump(),
+                        "asset_id": asset.asset_id if asset is not None else None,
+                        "reused": reused,
+                    }
+                )
+        except Exception as exc:
+            classification = classify_error(
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+                provider="local",
+                tool_key="local_footage_library",
+                status=ToolInvocationStatus.FAILED.value,
+            )
+            self.tool_invocations.update_invocation(
+                invocation.invocation_id,
+                status=ToolInvocationStatus.FAILED,
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+                **_error_classification_fields(classification),
+            )
+            self.session.commit()
+            raise
+
+        attribution_required = sorted(
+            {item["footage_id"] for item in items if item.get("attribution_required")}
+        )
+        report_payload = {
+            "schema_version": "1.0",
+            "generated_at": _utc_now(),
+            "library": {
+                "library_key": search.library_key,
+                "display_name": search.display_name,
+                "total_entries": search.total_entries,
+            },
+            "query": payload.query,
+            "tags": search.tags,
+            "license_allowlist": search.license_allowlist,
+            "aspect_ratio": search.aspect_ratio,
+            "target_duration_seconds": search.target_duration_seconds,
+            "search_status": search.search_status,
+            "matched_entries": search.matched_entries,
+            "items": items,
+            # Same shape media analysis reads from a source review, so the next
+            # stage can be pointed at this report instead of re-listing assets.
+            "source_assets": [
+                {
+                    "asset_id": item["asset_id"],
+                    "asset_type": "footage_clip",
+                    "media_type": "video",
+                    "label": item["title"],
+                    "role": "footage",
+                }
+                for item in items
+                if item.get("asset_id")
+            ],
+            "skipped": [skip.model_dump() for skip in search.skipped],
+            # Kept apart from ``skipped`` so a reviewer can tell "the library is
+            # broken" from "the request was too narrow".
+            "filtered_out": [skip.model_dump() for skip in search.filtered_out],
+            "unmatched_entries": search.unmatched_entries,
+            "licences": sorted({item["license"] for item in items}),
+            "attribution_required_for": attribution_required,
+            "notes": search.notes,
+        }
+        artifact = self.artifacts.append_artifact(
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            stage_key="footage_search",
+            artifact_type="footage_search_report",
+            payload=report_payload,
+            producer="local_footage_library",
+            lineage={
+                "source": "local_footage_library",
+                "tool_invocation_id": invocation.invocation_id,
+                "library_key": search.library_key,
+            },
+            derived_from=[],
+        )
+        response_payload = {
+            "search_status": search.search_status,
+            "matched_entries": search.matched_entries,
+            "candidate_footage_ids": [item["footage_id"] for item in items],
+            "imported_asset_ids": [asset.asset_id for asset in assets],
+        }
+        invocation = (
+            self.tool_invocations.update_invocation(
+                invocation.invocation_id,
+                status=ToolInvocationStatus.SUCCEEDED,
+                response_payload=response_payload,
+            )
+            or invocation
+        )
+        self.events.append_event(
+            run_id=run_id,
+            event_type="run.footage_search_completed",
+            source_type=EventSourceType.TOOL,
+            source_id=invocation.invocation_id,
+            stage_run_id=stage_run_id,
+            stage_key="footage_search",
+            message="Footage search completed.",
+            payload={
+                "artifact_id": artifact.artifact_id,
+                "search_status": search.search_status,
+                "matched_entries": search.matched_entries,
+                "imported_asset_ids": [asset.asset_id for asset in assets],
+            },
+        )
+        self.session.commit()
+        return invocation, assets, artifact, report_payload
+
     def compose_video(
         self,
         run_id: str,
@@ -8787,7 +8994,14 @@ class DatabaseStore:
         return asset
 
     def _edit_source_assets(self, run_id: str, payload: EditToolRequest) -> list[Asset]:
-        if payload.operation in {EditOperation.CONCAT, EditOperation.PICTURE_IN_PICTURE}:
+        if payload.operation == EditOperation.MONTAGE:
+            if not payload.segments:
+                raise ValueError("segments are required for montage")
+            assets = [
+                self._asset_for_run(run_id, segment.source_asset_id)
+                for segment in payload.segments
+            ]
+        elif payload.operation in {EditOperation.CONCAT, EditOperation.PICTURE_IN_PICTURE}:
             if len(payload.source_asset_ids) < 2:
                 raise ValueError(
                     "source_asset_ids must include at least two assets for concat and picture_in_picture"
@@ -8877,6 +9091,39 @@ class DatabaseStore:
             raise ValueError(
                 "picture_in_picture requires two source asset ids: base video first, overlay second"
             )
+        if payload.operation == EditOperation.MONTAGE:
+            if len(payload.segments) != len(source_paths):
+                raise ValueError("montage segments and resolved source paths disagree in length")
+            width, height, fps, profile_key = self._edit_dimensions(
+                run=run,
+                payload=payload,
+                variant=None,
+                use_profile=bool(payload.render_profile_key),
+            )
+            result = self.edit_worker.run(
+                FfmpegEditRequest(
+                    operation="montage",
+                    source_paths=source_paths,
+                    output_path=temp_root
+                    / (payload.filename or _default_edit_filename(payload.operation)),
+                    segments=[
+                        FfmpegSegment(
+                            path=path,
+                            start_seconds=segment.start_seconds,
+                            duration_seconds=segment.duration_seconds,
+                        )
+                        for segment, path in zip(payload.segments, source_paths, strict=True)
+                    ],
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    preset=payload.preset,
+                    crf=payload.crf,
+                    audio_bitrate=payload.audio_bitrate,
+                )
+            )
+            result.metadata.update({"render_profile_key": profile_key})
+            return [result]
         width, height, fps, profile_key = self._edit_dimensions(
             run=run,
             payload=payload,

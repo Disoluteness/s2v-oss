@@ -9,6 +9,19 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class FfmpegSegment(BaseModel):
+    """One trimmed window inside a montage, in timeline order."""
+
+    path: Path
+    start_seconds: float = Field(default=0.0, ge=0.0)
+    duration_seconds: float | None = Field(default=None, gt=0.0)
+
+
+#: A window shorter than this is a mistake, not a shot: below it ffmpeg emits a
+#: frame or two, and the montage looks broken for reasons the report cannot show.
+MIN_MONTAGE_WINDOW_SECONDS = 0.1
+
+
 class FfmpegEditRequest(BaseModel):
     operation: str
     source_paths: list[Path]
@@ -36,6 +49,11 @@ class FfmpegEditRequest(BaseModel):
     pip_position: str = "bottom_right"
     pip_scale: float = Field(default=0.3, ge=0.05, le=0.9)
     pip_margin: int = Field(default=48, ge=0)
+    # P6 montage: ordered trimmed windows concatenated into one piece. Every
+    # segment is normalised to the same size and frame rate first, because
+    # concatenating clips of differing geometry is exactly where a naive cut
+    # produces a broken or frozen second half.
+    segments: list[FfmpegSegment] = Field(default_factory=list)
 
 
 class FfmpegEditResult(BaseModel):
@@ -64,7 +82,6 @@ class FfmpegEditWorker:
         self.ffprobe_path = ffprobe_path or shutil.which("ffprobe")
         self.timeout_seconds = timeout_seconds
         self._filter_names: set[str] | None = None
-
     def check_availability(self) -> bool:
         return bool(self.ffmpeg_path and self.ffprobe_path)
 
@@ -88,6 +105,9 @@ class FfmpegEditWorker:
         if not self.ffprobe_path:
             raise RuntimeError("ffprobe binary is required for edit tools")
         _assert_sources_exist(request)
+        window_adjustments: list[dict[str, Any]] = []
+        if request.operation == "montage":
+            request, window_adjustments = self._fit_montage_windows(request)
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
         command = self._build_command(request)
         completed = subprocess.run(
@@ -101,7 +121,64 @@ class FfmpegEditWorker:
             raise RuntimeError(_ffmpeg_error(completed.stderr))
         if not request.output_path.is_file():
             raise RuntimeError("ffmpeg edit command completed without producing output")
-        return self._result(request, command=command)
+        return self._result(request, command=command, window_adjustments=window_adjustments)
+
+    def _fit_montage_windows(
+        self,
+        request: FfmpegEditRequest,
+    ) -> tuple[FfmpegEditRequest, list[dict[str, Any]]]:
+        """Reject windows past the end of a clip and clamp the ones that overrun.
+
+        Asking for three seconds of a two-second shot used to produce a
+        two-second cut with nothing said about it: the montage simply came out
+        shorter than the sum of its windows. A window that starts at or past the
+        end is refused outright; one that overruns is clamped to what exists and
+        recorded, so the approved timeline and the delivered one stay comparable.
+        """
+
+        windows: list[FfmpegSegment] = []
+        adjustments: list[dict[str, Any]] = []
+        for index, segment in enumerate(request.segments):
+            if segment.start_seconds == 0 and segment.duration_seconds is None:
+                # The whole clip: nothing to compare against it, so skip the
+                # probe. Probing 64 windows that ask for "all of it" would cost
+                # seconds for no answer.
+                windows.append(segment)
+                continue
+            available = self._media_duration(segment.path)
+            if available is None:
+                windows.append(segment)
+                continue
+            remaining = round(max(0.0, available - segment.start_seconds), 3)
+            if remaining < MIN_MONTAGE_WINDOW_SECONDS:
+                raise ValueError(
+                    f"montage segment {index} starts at {segment.start_seconds:.3f}s but "
+                    f"{segment.path.name} is only {available:.3f}s long"
+                )
+            if segment.duration_seconds is None or segment.duration_seconds <= remaining + 0.05:
+                windows.append(segment)
+                continue
+            windows.append(segment.model_copy(update={"duration_seconds": remaining}))
+            adjustments.append(
+                {
+                    "segment_index": index,
+                    "source": segment.path.name,
+                    "requested_duration_seconds": segment.duration_seconds,
+                    "delivered_duration_seconds": remaining,
+                    "clip_duration_seconds": available,
+                }
+            )
+        if not adjustments:
+            return request, []
+        return request.model_copy(update={"segments": windows}), adjustments
+
+    def _media_duration(self, path: Path) -> float | None:
+        try:
+            return _duration(self.probe(path))
+        except RuntimeError:
+            # An unprobeable clip will fail loudly later, inside ffmpeg, with
+            # ffmpeg's own message; guessing a duration here would hide that.
+            return None
 
     def probe(self, path: Path) -> dict[str, Any]:
         if not self.ffprobe_path:
@@ -140,6 +217,8 @@ class FfmpegEditWorker:
             return self._loudness_normalize_command(request)
         if operation == "picture_in_picture":
             return self._picture_in_picture_command(request)
+        if operation == "montage":
+            return self._montage_command(request)
         raise ValueError(f"unsupported edit operation: {operation}")
 
     def _single_input_video_command(self, request: FfmpegEditRequest) -> list[str]:
@@ -337,7 +416,68 @@ class FfmpegEditWorker:
         ]
         return command
 
-    def _result(self, request: FfmpegEditRequest, *, command: list[str]) -> FfmpegEditResult:
+    def _montage_command(self, request: FfmpegEditRequest) -> list[str]:
+        """Trim N windows and concatenate them into one normalised piece.
+
+        Concatenation is deliberately done in a single filter graph rather than
+        by demuxer concat: a montage mixes clips that were never encoded alike,
+        and the demuxer path silently keeps the first clip's geometry. Every
+        segment is therefore scaled/letterboxed to one canvas and one frame
+        rate before the concat node sees it, which is what makes the result
+        reproducible across libraries.
+        """
+
+        if not request.segments:
+            raise ValueError("montage requires at least one segment")
+        if not self.supports_filter("concat"):
+            raise RuntimeError("ffmpeg concat filter is required for montage")
+        width = request.width or 1280
+        height = request.height or 720
+        fps = request.fps or 25
+        command = [self.ffmpeg_path or "ffmpeg", "-y"]
+        for segment in request.segments:
+            if segment.start_seconds > 0:
+                command.extend(["-ss", f"{segment.start_seconds:.3f}"])
+            if segment.duration_seconds is not None:
+                # ``-t`` must precede ``-i`` to bind to *this input*. Placed
+                # after the last ``-i`` it becomes an output option and truncates
+                # the whole montage to that segment's length — which is exactly
+                # what an earlier version did, producing a 1.96s cut from three
+                # two-second windows.
+                command.extend(["-t", f"{segment.duration_seconds:.3f}"])
+            command.extend(["-i", str(segment.path)])
+        normalised = []
+        for index in range(len(request.segments)):
+            normalised.append(
+                f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}[v{index}]"
+            )
+        concat_inputs = "".join(f"[v{index}]" for index in range(len(request.segments)))
+        filter_complex = (
+            ";".join(normalised) + f";{concat_inputs}concat=n={len(request.segments)}:v=1:a=0[vout]"
+        )
+        command.extend(
+            [
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-an",
+                *(_video_encode_args(request)),
+                "-movflags",
+                "+faststart",
+                str(request.output_path),
+            ]
+        )
+        return command
+
+    def _result(
+        self,
+        request: FfmpegEditRequest,
+        *,
+        command: list[str],
+        window_adjustments: list[dict[str, Any]] | None = None,
+    ) -> FfmpegEditResult:
         if request.operation == "cover_generation":
             width, height = _image_dimensions(self.probe(request.output_path))
             return FfmpegEditResult(
@@ -356,11 +496,23 @@ class FfmpegEditWorker:
         warnings = []
         if request.operation == "watermark" and not self.supports_filter("drawtext"):
             warnings.append("drawtext_filter_unavailable_watermark_box_used")
+        adjustments = window_adjustments or []
+        if request.operation == "montage":
+            # The montage is video-only by construction (``-an`` and ``a=0``).
+            # Archive footage often carries sync sound, so saying "absent" is
+            # not enough — the report has to say "present in the source, dropped
+            # in the cut", or a reviewer cannot tell our silence from the clip's.
+            warnings.append("montage_audio_dropped: the montage carries picture only")
+        if adjustments:
+            warnings.append("montage_windows_clamped_to_clip_length")
         return FfmpegEditResult(
             operation=request.operation,
             output_path=request.output_path,
             mime_type="video/mp4",
-            asset_type="edited_video",
+            # A montage *is* a finished piece: it is the artefact a publish stage
+            # can wrap, not an intermediate edit. Keeping it in the rendered
+            # family also keeps the export handler honest about what it found.
+            asset_type="rendered_video" if request.operation == "montage" else "edited_video",
             commands=[command],
             duration_seconds=_duration(probe),
             width=_int_or_none(video_stream.get("width")) if video_stream else None,
@@ -384,11 +536,36 @@ class FfmpegEditWorker:
                 "pip_scale": request.pip_scale
                 if request.operation == "picture_in_picture"
                 else None,
+                "montage_segments": len(request.segments)
+                if request.operation == "montage"
+                else None,
+                "montage_windows": [
+                    {
+                        "start_seconds": segment.start_seconds,
+                        "duration_seconds": segment.duration_seconds,
+                    }
+                    for segment in request.segments
+                ]
+                if request.operation == "montage"
+                else None,
+                # ``dropped`` is a fact about the cut, not a boast: source sound
+                # was available and this piece does not carry it.
+                "montage_audio": "dropped" if request.operation == "montage" else None,
+                "montage_window_adjustments": adjustments or None
+                if request.operation == "montage"
+                else None,
             },
         )
 
 
 def _assert_sources_exist(request: FfmpegEditRequest) -> None:
+    if request.operation == "montage":
+        if not request.segments:
+            raise ValueError("montage requires at least one segment")
+        for segment in request.segments:
+            if not segment.path.is_file():
+                raise ValueError(f"montage segment path does not exist: {segment.path}")
+        return
     if not request.source_paths:
         raise ValueError("at least one source path is required")
     for source_path in request.source_paths:

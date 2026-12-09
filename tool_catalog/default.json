@@ -671,6 +671,45 @@
         "notes": ["Overlay audio is dropped; the base video's audio track is kept."]
       },
       "fallback_tool_keys": []
+    },
+    {
+      "tool_key": "local_footage_library",
+      "display_name": "Local Footage Library",
+      "description": "Offline footage search over a manifest of licensed clips, matched on literal keywords and tags rather than on meaning. A query or at least one tag is required: a search always states what it was looking for.",
+      "capability": "asset_search",
+      "provider": "local",
+      "runtime_type": "local",
+      "best_for": ["zero-key documentary montage", "licensed archive lookup", "offline B-roll search"],
+      "input_contract": {
+        "required": [],
+        "properties": {
+          "query": "Keywords matched literally against titles, descriptions and tags. At least one of query/tags must be given.",
+          "tags": "Tag filters, matched exactly. At least one of query/tags must be given.",
+          "license_allowlist": "Return only clips whose licence is on this list.",
+          "target_duration_seconds": "Rank clips closer to this duration higher.",
+          "aspect_ratio": "Filter by aspect ratio, for example 16:9."
+        }
+      },
+      "output_contract": {
+        "artifact_type": "footage_search_report",
+        "asset_type": "footage_clip",
+        "mime_type": "video/mp4"
+      },
+      "resource_profile": {
+        "expected_latency_seconds": 2,
+        "network_required": false
+      },
+      "cost_model": {
+        "unit": "search",
+        "estimated_cost": 0,
+        "currency": "USD"
+      },
+      "quality_profile": {
+        "tier": "production_local",
+        "deterministic": true,
+        "notes": ["Same manifest and query produce the same ranking; every score is recomputable from the manifest."]
+      },
+      "fallback_tool_keys": []
     }
   ]
 }
