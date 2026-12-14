@@ -858,6 +858,16 @@ def test_database_store_p1_media_lines_reach_final_review(
         "source_ingest",
         ApprovalRequest(decision="approved"),
     )
+    if pipeline_key == "cinematic":
+        # P7: the reference gate sits between analysis and clip selection, so
+        # this line has one more human stop than the other two.
+        reference_reviewed = store.review_stage(
+            run.run_id,
+            "reference",
+            ApprovalRequest(decision="approved"),
+        )
+        assert reference_reviewed is not None
+        assert reference_reviewed.current_stage_key == "clip_selection"
     candidates_reviewed = store.review_stage(
         run.run_id,
         "clip_selection",
@@ -870,7 +880,9 @@ def test_database_store_p1_media_lines_reach_final_review(
     assert started.pipeline_key == pipeline_key
     assert started.current_stage_key == "source_ingest"
     assert source_reviewed is not None
-    assert source_reviewed.current_stage_key == "clip_selection"
+    assert source_reviewed.current_stage_key == (
+        "reference" if pipeline_key == "cinematic" else "clip_selection"
+    )
     assert candidates_reviewed is not None
     assert candidates_reviewed.status == RunStatus.WAITING_REVIEW
     assert candidates_reviewed.current_stage_key == "final_review"
@@ -881,6 +893,17 @@ def test_database_store_p1_media_lines_reach_final_review(
         "clip_candidate_list",
         "clip_export_manifest",
     }.issubset(artifact_types)
+    if pipeline_key == "cinematic":
+        # The reference gate had a brief to show, and it says "not measured"
+        # rather than a rhythm nobody measured: this run carries no reference.
+        brief = next(
+            artifact.payload
+            for artifact in artifacts
+            if artifact.artifact_type == "reference_video_brief"
+        )
+        assert brief["reference_status"] == "unavailable"
+        assert brief["sections"] == []
+        assert "no asset marked as a reference" in brief["reason"]
 
 
 def test_database_store_ingests_source_media_manifest(tmp_path) -> None:

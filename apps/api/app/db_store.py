@@ -8,7 +8,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -293,7 +294,7 @@ from apps.api.app.upload_guard import (
 )
 from apps.api.app.version import APP_VERSION
 from packages.agent_runner.models import AgentInput
-from packages.agent_runner.runner import RuleBasedAgentRunner
+from packages.agent_runner.runner import ReferenceResolution, RuleBasedAgentRunner
 from packages.canvas_renderer_kit import HtmlCanvasRenderer, HtmlCanvasRenderRequest
 from packages.compose_kit import FfmpegComposeRequest, FfmpegComposeWorker
 from packages.composition_kit import build_composition_graph
@@ -411,7 +412,12 @@ class DatabaseStore:
     ) -> None:
         self.session = session
         self.pipeline_loader = pipeline_loader or PipelineLoader()
-        self.agent_runner = agent_runner or RuleBasedAgentRunner()
+        # P7: the reference stage names an asset id; only the store knows how to
+        # turn that into a readable file, so it lends the runner a resolver
+        # instead of letting a client hand us a path.
+        self.agent_runner = agent_runner or RuleBasedAgentRunner(
+            reference_source=self._reference_source
+        )
         self.projects = ProjectRepository(session)
         self.brand_styles = BrandStyleRepository(session)
         # V8.4: one box per store, built from configuration. An unset key makes it
@@ -11093,6 +11099,25 @@ class DatabaseStore:
         )
         self.session.commit()
         return updated
+
+    @contextmanager
+    def _reference_source(self, run_id: str, asset_id: str) -> Iterator[ReferenceResolution]:
+        """Open this run's reference video for the reference stage, then close it.
+
+        The asset has to belong to the run. A reference from another run — a
+        typo, or another tenant's footage — would plan this video against
+        someone else's rhythm, so it resolves to a stated reason instead.
+        """
+
+        asset = self._asset_for_run(run_id, asset_id)
+        if asset is None:
+            yield ReferenceResolution(
+                reason=f"asset {asset_id!r} does not belong to this run"
+            )
+            return
+        with tempfile.TemporaryDirectory(prefix="s2v-reference-") as tmpdir:
+            path = self._write_asset_to_temp(asset, Path(tmpdir), "reference-video.bin")
+            yield ReferenceResolution(path=path)
 
     def _write_asset_to_temp(self, asset: Asset, root: Path, default_filename: str) -> Path:
         stored_filename = asset.asset_metadata.get("filename")

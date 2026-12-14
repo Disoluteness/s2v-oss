@@ -151,10 +151,12 @@ ingest → analysis → clip_selection → edit → export 骨架，但目标与
   作为制作计划的输入（复用既有素材分析，不新增模型）。
 
 **约束**：检索是**可选能力**。没有搜索供应商密钥时，阶段产出「研究未启用」的显式
-记录，而不是伪造事实。这一点必须写进 artifact 与页面提示。
+记录，而不是伪造事实。这一点必须写进 artifact 与页面提示。参考视频同理：没有参考片
+（或读不出）时，阶段产出「未测量」的显式记录，而不是编一段节奏。
 
 **验收**：无密钥时 run 正常推进并标注 `research_status: disabled`；有密钥时简报
-带来源链接与抓取时间。
+带来源链接与抓取时间。参考片：无参考片时 `reference_status: unavailable` 且不带
+分段与节奏；三镜参考片能报出镜头数、切点速率与分段，契约校验通过。
 
 ### P8 · 动效与角色一致性（最后做）
 
@@ -192,5 +194,5 @@ ingest → analysis → clip_selection → edit → export 骨架，但目标与
 | P4 选择器可解释化 | **完成**（2026-11-23）：七维加权（任务契合 / 输出质量 / 控制能力 / 可靠性 / 成本 / 延迟 / 连续性）+ `dimension_scores` / `strongest_dimension` / `dimension_weights` 透出到执行计划与决策日志候选 + 零权重可关闭 + `continuity` 新维度；默认总分逐位守恒、旧 `score_breakdown` 原样保留，`selector_version` 1.1；无表 / 无迁移 / 无端点 / 无错误码；门禁新增第 28 节（7 项，钉值 413→420 / 417→424） |
 | P5 增强类工具 | **完成**（2026-11-25）：`ffmpeg_color_grade`（`color_grading`）/ `ffmpeg_loudness_normalize`（`audio_processing`）/ `ffmpeg_picture_in_picture`（`video_composition`）三个工具条目，目录 26 → 29；三个操作进 `edit-tools` 端点，producer 按操作映射；预检对 cinematic / talking_head / podcast_repurpose 显示新能力 `available`；顺手修复 `_parse_filter_names` 在 ffmpeg 9 下全失效的既有缺陷；门禁 +1 工具数钉值（421/425）；不新增表 / 迁移 / 端点 / 错误码 |
 | P6 素材检索 + 纪录片蒙太奇 | **完成（本地部分，2026-12-09）**：`packages/footage_kit`（manifest + 关键词/标签字面匹配，打分公开、排序确定）+ `local_footage_library`（新能力 `asset_search`，目录 29 → 30）+ `POST /api/runs/{run_id}/footage-search`（导入 `footage_clip` 资产、带 license/attribution、重复检索复用、落 `footage_search_report`）+ `edit-tools` 新增 `montage`（`segments` 显式窗口，逐段 trim 后归一化 concat，产物 `rendered_video`）+ 产线 `documentary_montage`（7 阶段 / 2 关口，目录 10 → 11，不声明 tts/avatar_video）；许可字段强制、CC-BY 必须署名；门禁新增第 29 节（6 项，钉值 421→427 / 425→431）。**未接**：P6 第二步的可选远端免费素材源（需 key，缺 key 时降级）——本地库已能零 key 出片，远端源留作增量 |
-| P7 网络研究 + 参考视频 | **进行中**（2026-12-14，第一步完成）：`research_brief` 落地——`packages/research_kit`（`TAVILY_API_KEY` 可选；无 key 时 `research_status: disabled`，不编造事实）+ `tavily_web_research`（新能力 `web_research`，目录 30 → 31）+ `animated_explainer` 的 `research` 人工关口（9 → 10 阶段，计划阶段把它列为必需输入）+ `research_brief.v1`（`ok` 必须有绝对 http(s) 来源，其余状态不许带来源）+ 门禁第 30 节（6 项，钉值 427→433 / 431→437）；无表 / 无迁移 / 无端点 / 无错误码。**第二步待做**：`reference_video_brief`（把参考视频拆成结构 / 节奏 / 视觉手法，复用既有素材分析） |
+| P7 网络研究 + 参考视频 | **完成**（2026-12-14）：`research_brief`——`packages/research_kit`（`TAVILY_API_KEY` 可选；无 key 时 `research_status: disabled`，不编造事实）+ `tavily_web_research`（新能力 `web_research`，目录 30 → 31）+ `animated_explainer` 的 `research` 人工关口（9 → 10 阶段，计划阶段把它列为必需输入）+ `research_brief.v1`（`ok` 必须有绝对 http(s) 来源，其余状态不许带来源），门禁第 30 节。第二步 `reference_video_brief`——`packages/reference_kit`（复用 media analysis 的 probe / 切点 / 音频能量，不调模型）+ `cinematic` 的 `reference` 人工关口（8 → 9 阶段，选镜头把它列为必需输入）+ `reference_video_brief.v1`（四态互校、分段铺满时长、各段镜头数与总数一致、`allow_placeholder=False`），门禁第 31 节（7 项，钉值 433→440 / 437→444）。无表 / 无迁移 / 无端点 / 无错误码 / 无新环境变量 |
 | P8 动效与角色一致性 | 待开始 |

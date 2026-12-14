@@ -46,6 +46,24 @@ motion-led must not turn out to be a slideshow with music.
   map used by selection.
 - Note motion characteristics per shot where the analysis can support it.
 
+`reference`
+
+- Measure the reference video the run ingested under the role `reference` —
+  or under `asset_type: reference_video` — before a single clip is chosen.
+- Reuse the local media analysis: probe, scene cuts, audio energy. No model is
+  called, and nothing about shot *content* is inferred.
+- Report shot count, hard-cut rate, median shot length, the cut-density trend,
+  and sections split at the reference's own audio pauses. The threshold that
+  produced the cuts travels with them: a cut between two flat cards scores
+  ~0.17, below FFmpeg's example 0.30, so a second pass at 0.10 runs when the
+  first finds nothing and says that it did.
+- Four outcomes, no fifth: `ok` (two shots or more), `flat` (measured, one
+  continuous shot — it constrains look, not rhythm), `unavailable` (no
+  reference, or no ffmpeg), `failed` (supplied but unreadable). None of them is
+  allowed to be a rhythm nobody measured, and `not_measured` names what the
+  brief never claims: shot content, camera movement, transitions other than
+  hard cuts, colour and grade, what the music means.
+
 `clip_selection`
 
 - Rank shots by emotional fit, visual strength, and beat alignment.
@@ -53,6 +71,8 @@ motion-led must not turn out to be a slideshow with music.
   three-second insert has no story and can still be the right choice.
 - Record the intended position of each shot in the arc (open, build, peak,
   release), so the reviewer sees a shape rather than a list.
+- When a reference brief exists, the arc and the cut rate are held against it:
+  sections are the periods the reference itself paused at, not invented acts.
 
 `edit`
 
@@ -93,6 +113,12 @@ belongs to the human gate; these three numbers belong to the system.
 
 ## Known Limits
 
+- The reference brief measures structure, not meaning. It cannot say that the
+  second section is the product reveal, only that it is where the audio paused
+  and how many shots it holds.
+- A reference analysed with a hand-held pan can produce low-score "cuts" that
+  are really camera motion; the brief carries the threshold so a reviewer knows
+  which pass found them, and the gate exists to catch it.
 - No automatic color grading before the P5 tools land. Grade intent is recorded
   and applied manually or left flat, never faked.
 - No camera-motion estimation beyond what shot analysis can infer. "This shot

@@ -4146,6 +4146,132 @@ def verify_research_stage(base_url: str) -> None:
     )
 
 
+def verify_reference_stage(base_url: str) -> None:
+    """P7: the reference stage measures, and says so when it cannot.
+
+    The deployment check has two halves. Statically, cinematic must ask for the
+    reference *before* it picks clips, and only as an optional capability.
+    Behaviourally, a run with no reference must stop at the reference gate with a
+    brief that says "not measured", no sections and no rhythm — an empty brief
+    that could be read as "measured, nothing found" would be worse than none.
+    """
+
+    section("31. 参考视频阶段（P7）：先量节奏再选镜头 / 无参考片如实标未测量")
+
+    pipelines = call(base_url, "GET", "/api/pipelines")
+    cinematic = next(
+        (entry for entry in pipelines if entry.get("pipeline_key") == "cinematic"),
+        None,
+    )
+    stages = (cinematic or {}).get("stages") or []
+    reference_stage = next(
+        (stage for stage in stages if stage.get("stage_key") == "reference"),
+        None,
+    )
+    clip_stage = next(
+        (stage for stage in stages if stage.get("stage_key") == "clip_selection"),
+        None,
+    )
+    check(
+        "cinematic 在选镜头之前量参考片，且 media_analysis 只是可选能力",
+        bool(reference_stage)
+        and reference_stage.get("requires_human_review") is True
+        and reference_stage.get("output_artifact_types") == ["reference_video_brief"]
+        and reference_stage.get("optional_capabilities") == ["media_analysis"],
+        reference_stage,
+    )
+
+    order_of = {stage.get("stage_key"): stage.get("order") for stage in stages}
+    check(
+        "选择镜头依赖参考简报：reference 在 clip_selection 之前且被列为必需输入",
+        bool(reference_stage)
+        and bool(clip_stage)
+        and order_of.get("reference") < order_of.get("clip_selection")
+        and "reference_video_brief" in (clip_stage.get("required_input_artifacts") or [])
+        and "reference" in (clip_stage.get("depends_on_stage_keys") or []),
+        {
+            "reference_order": order_of.get("reference"),
+            "clip_order": order_of.get("clip_selection"),
+            "clip_inputs": (clip_stage or {}).get("required_input_artifacts"),
+        },
+    )
+
+    project = call(
+        base_url,
+        "POST",
+        "/api/projects",
+        {"title": f"参考片验证 {datetime.now(UTC):%H:%M:%S}"},
+    )
+    run = call(
+        base_url,
+        "POST",
+        f"/api/projects/{project['project_id']}/runs",
+        {
+            "pipeline_key": "cinematic",
+            "raw_script": "用这支片子的节奏剪一支品牌预告。",
+            "target_platform": "douyin",
+        },
+    )
+    run_id = run["run_id"]
+    started = call(base_url, "POST", f"/api/runs/{run_id}/start", {})
+    check(
+        "素材关口仍先于参考片关口：run 停在 source_ingest",
+        started.get("current_stage_key") == "source_ingest",
+        started.get("current_stage_key"),
+    )
+
+    advanced = call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/stages/source_ingest/review",
+        {"decision": "approved", "comment": "部署验证：素材缺口已知，先量参考片"},
+    )
+    artifacts = call(base_url, "GET", f"/api/runs/{run_id}/artifacts")
+    brief = next(
+        (
+            artifact.get("payload") or {}
+            for artifact in artifacts
+            if artifact.get("artifact_type") == "reference_video_brief"
+        ),
+        {},
+    )
+    status = brief.get("reference_status")
+    check(
+        "没有参考片时停在 reference 关口，而不是直接去选镜头",
+        advanced.get("current_stage_key") == "reference"
+        and status in {"ok", "flat", "unavailable", "failed"},
+        {"current_stage_key": advanced.get("current_stage_key"), "status": status},
+    )
+    check(
+        "未测量时简报不带分段与节奏，并给出可读原因",
+        status != "unavailable"
+        or (
+            not (brief.get("sections") or [])
+            and brief.get("rhythm") is None
+            and bool(str(brief.get("reason") or "").strip())
+        ),
+        {
+            "status": status,
+            "sections": len(brief.get("sections") or []),
+            "reason": brief.get("reason"),
+        },
+    )
+    not_measured = brief.get("not_measured") or []
+    check(
+        "简报声明自己没有测什么（内容 / 运镜 / 转场 / 色彩）",
+        bool(not_measured)
+        and any("content" in str(item) for item in not_measured)
+        and any("camera" in str(item) for item in not_measured),
+        not_measured,
+    )
+    requests = call(base_url, "GET", f"/api/runs/{run_id}/review-requests")
+    check(
+        "参考片关口已开出待审请求",
+        any(request.get("stage_key") == "reference" for request in requests),
+        [request.get("stage_key") for request in requests],
+    )
+
+
 # --------------------------------------------------------------------------- #
 
 
@@ -4186,6 +4312,7 @@ def main() -> int:
         verify_selector_dimensions(base_url)
         verify_footage_search_and_montage(base_url)
         verify_research_stage(base_url)
+        verify_reference_stage(base_url)
 
         print("\n=== 可直接在浏览器打开的地址 ===")
         print(f"  {base_url}/dashboard                                  （审核收件箱）")

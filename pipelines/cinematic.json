@@ -3,7 +3,7 @@
   "pipeline_key": "cinematic",
   "display_name": "Cinematic",
   "description": "Cut a mood-led piece from existing footage: build an emotional arc, drive it with music, grade it, and hold the result to a motion promise instead of a narrative one.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "category": "cinematic",
   "status": "beta",
   "default_language": "zh-CN",
@@ -48,6 +48,10 @@
       "schema_key": "media_analysis_report.v1",
       "description": "Source metadata, scenes, transcript, and analysis notes."
     },
+    "reference_video_brief": {
+      "schema_key": "reference_video_brief.v1",
+      "description": "Measured structure and rhythm of the reference video: shot count, hard-cut rate, sections split at audio pauses, and the technical facts FFmpeg can see — or the reason it was not measured."
+    },
     "clip_candidate_list": {
       "schema_key": "clip_candidate_list.v1",
       "description": "Candidate shots ranked by emotional fit and rhythm rather than narrative completeness."
@@ -81,7 +85,8 @@
       "event_promo"
     ],
     "mood_led": true,
-    "migration_policy": "Beta line. Selection is mood-led; grading depends on P5 tools and degrades explicitly when absent."
+    "migration_policy": "Beta line. Selection is mood-led; grading depends on P5 tools and degrades explicitly when absent. The reference stage measures a named run asset with local FFmpeg and records 'not measured' rather than a rhythm nobody measured.",
+    "reference_driven": true
   },
   "stages": [
     {
@@ -254,12 +259,77 @@
       "timeout_seconds": 900
     },
     {
-      "stage_key": "clip_selection",
-      "display_name": "Shot Selection",
-      "description": "Rank shots by emotional fit, visual strength, and how they sit against the beat map. Narrative completeness is explicitly not the criterion here.",
+      "stage_key": "reference",
+      "display_name": "Reference Rhythm",
+      "description": "Measure the reference video before any clip is chosen: how many shots it has, how fast it cuts, where its audio pauses (section boundaries), and what FFmpeg can see of the picture. No model is called and nothing about shot content is inferred. When the run names no reference, or the reference cannot be read, the brief records that instead of a rhythm nobody measured.",
       "order": 4,
       "depends_on_stage_keys": [
         "analysis"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "intake_brief",
+          "schema_key": "intake_brief.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "reference_video_brief",
+          "schema_key": "reference_video_brief.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "media_analysis",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "shot count is measured, not estimated",
+          "sections split where the audio pauses",
+          "rhythm label carries its numbers",
+          "what the reference cannot tell us",
+          "no reference recorded rather than assumed"
+        ],
+        "success_criteria": [
+          "The brief states the reference's shot count and cut rate with the threshold used, or the reason no measurement happened."
+        ]
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Brief describes the reference as structure, rhythm and measured facts, or says plainly that it was not measured and why."
+      ],
+      "required_input_artifacts": [
+        "intake_brief"
+      ],
+      "output_artifact_types": [
+        "reference_video_brief"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [
+        "media_analysis"
+      ],
+      "requires_human_review": true,
+      "timeout_seconds": 900
+    },
+    {
+      "stage_key": "clip_selection",
+      "display_name": "Shot Selection",
+      "description": "Rank shots by emotional fit, visual strength, and how they sit against the beat map. Narrative completeness is explicitly not the criterion here.",
+      "order": 5,
+      "depends_on_stage_keys": [
+        "analysis",
+        "reference"
       ],
       "input_artifacts": [
         {
@@ -269,6 +339,10 @@
         {
           "artifact_type": "media_analysis_report",
           "schema_key": "media_analysis_report.v1"
+        },
+        {
+          "artifact_type": "reference_video_brief",
+          "schema_key": "reference_video_brief.v1"
         }
       ],
       "output_artifacts": [
@@ -310,7 +384,8 @@
       ],
       "required_input_artifacts": [
         "source_media_review",
-        "media_analysis_report"
+        "media_analysis_report",
+        "reference_video_brief"
       ],
       "output_artifact_types": [
         "clip_candidate_list"
@@ -333,7 +408,7 @@
       "stage_key": "edit",
       "display_name": "Arc, Grade, Transitions",
       "description": "Lay out the emotional arc, place music, choose transitions, and specify a grade. When no grading tool is available the plan records a flat grade rather than claiming one.",
-      "order": 5,
+      "order": 6,
       "depends_on_stage_keys": [
         "clip_selection"
       ],
@@ -408,7 +483,7 @@
       "stage_key": "export_clips",
       "display_name": "Export Cinematic Cut",
       "description": "Export the graded cut. Export is planned and not auto-dispatched.",
-      "order": 6,
+      "order": 7,
       "depends_on_stage_keys": [
         "edit"
       ],
@@ -467,7 +542,7 @@
       "stage_key": "final_review",
       "display_name": "Cinematic Review",
       "description": "Review motion, pacing, and grade against the promise made at intake — a piece that claimed to be motion-led must not be a slideshow with music.",
-      "order": 7,
+      "order": 8,
       "depends_on_stage_keys": [
         "export_clips"
       ],
@@ -535,7 +610,7 @@
       "stage_key": "publish",
       "display_name": "Package Cinematic Cut",
       "description": "Create the package with grade notes, music attribution, and export metadata.",
-      "order": 8,
+      "order": 9,
       "depends_on_stage_keys": [
         "final_review"
       ],

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -459,6 +460,120 @@ class ResearchBriefPayload(ArtifactPayloadModel):
         return self
 
 
+class ReferenceSectionPayload(ArtifactPayloadModel):
+    index: int
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    shot_count: int
+    mean_shot_seconds: float | None = None
+    split_reason: str = "whole_clip"
+
+
+class ReferenceRhythmPayload(ArtifactPayloadModel):
+    cut_count: int
+    shot_count: int
+    cuts_per_minute: float
+    mean_shot_seconds: float | None = None
+    median_shot_seconds: float | None = None
+    shortest_shot_seconds: float | None = None
+    longest_shot_seconds: float | None = None
+    label: Literal["fast", "medium", "slow", "unknown"] = "unknown"
+    label_rule: str = ""
+    cut_density_trend: Literal["accelerating", "steady", "decelerating", "unknown"] = "unknown"
+
+
+class ReferenceVisualFactsPayload(ArtifactPayloadModel):
+    width: int | None = None
+    height: int | None = None
+    aspect_ratio: str | None = None
+    frame_rate: float | None = None
+    has_audio: bool = False
+    audio_dynamic_range_db: float | None = None
+    silence_ratio: float | None = None
+    scene_threshold: float | None = None
+    detection_method: str = "ffmpeg_scene_detection"
+    hard_cuts_only: bool = True
+
+
+class ReferenceVideoBriefPayload(ArtifactPayloadModel):
+    """A reference video's structure and rhythm, or the measurement that failed.
+
+    Validated against itself: ``ok`` must carry at least two shots and a section
+    plan that tiles the duration; ``flat`` is exactly one shot in one section;
+    ``unavailable`` and ``failed`` carry no measurement at all and must say why.
+    A brief that claims a rhythm without the numbers behind it, or reports a
+    failure with a shot plan attached, is rejected.
+    """
+
+    version: str = "1.0"
+    language: str = "zh-CN"
+    source_label: str | None = None
+    reference_status: Literal["ok", "flat", "unavailable", "failed"]
+    reason: str | None = None
+    generated_at: str
+    duration_seconds: float | None = None
+    sections: list[ReferenceSectionPayload] = Field(default_factory=list)
+    rhythm: ReferenceRhythmPayload | None = None
+    visual: ReferenceVisualFactsPayload | None = None
+    not_measured: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+    @field_validator("sections")
+    @classmethod
+    def _sections_tile_the_reference(
+        cls, sections: list[ReferenceSectionPayload]
+    ) -> list[ReferenceSectionPayload]:
+        for previous, current in itertools.pairwise(sections):
+            if abs(current.start_seconds - previous.end_seconds) > 0.002:
+                raise ValueError(
+                    f"section {current.index} starts at {current.start_seconds}s but "
+                    f"section {previous.index} ends at {previous.end_seconds}s"
+                )
+        return sections
+
+    @model_validator(mode="after")
+    def _status_matches_measurement(self) -> ReferenceVideoBriefPayload:
+        if self.reference_status in {"unavailable", "failed"}:
+            if self.sections or self.rhythm or self.visual:
+                raise ValueError(
+                    f"reference_status {self.reference_status!r} cannot carry a measurement"
+                )
+            if not (self.reason or "").strip():
+                raise ValueError(
+                    f"reference_status {self.reference_status!r} must say why it did not measure"
+                )
+            return self
+
+        if not self.sections or self.rhythm is None or self.visual is None:
+            raise ValueError(
+                f"reference_status {self.reference_status!r} must carry sections, "
+                "rhythm and visual facts"
+            )
+        if not self.duration_seconds or self.duration_seconds <= 0:
+            raise ValueError("a measured brief needs a positive duration")
+        if abs(self.sections[0].start_seconds) > 0.002:
+            raise ValueError("the first section must start at 0s")
+        if abs(self.sections[-1].end_seconds - self.duration_seconds) > 0.002:
+            raise ValueError("the last section must end at the reference duration")
+        shot_total = sum(section.shot_count for section in self.sections)
+        if shot_total != self.rhythm.shot_count:
+            raise ValueError(
+                f"sections account for {shot_total} shot(s) but the rhythm reports "
+                f"{self.rhythm.shot_count}"
+            )
+        if self.reference_status == "ok" and self.rhythm.shot_count < 2:
+            raise ValueError("reference_status 'ok' must carry at least two shots")
+        if self.reference_status == "flat" and (
+            self.rhythm.shot_count != 1 or len(self.sections) != 1
+        ):
+            raise ValueError(
+                "reference_status 'flat' is one continuous shot: exactly one shot "
+                "and one section"
+            )
+        return self
+
+
 class ArtifactValidationError(ValueError):
     def __init__(
         self,
@@ -744,6 +859,16 @@ def _default_schemas() -> list[ArtifactSchemaDefinition]:
             # Same reasoning as pre_render_check: the brief is the stage's
             # answer about whether research happened. A placeholder would let
             # "we did not search" pass as "we searched and found this".
+            allow_placeholder=False,
+        ),
+        ArtifactSchemaDefinition(
+            "reference_video_brief",
+            "1.0",
+            "reference_video_brief.v1",
+            ReferenceVideoBriefPayload,
+            # And here: "the reference has no rhythm" and "nobody measured the
+            # reference" are different answers, and only a real brief can tell
+            # them apart. A placeholder says neither.
             allow_placeholder=False,
         ),
     ]
