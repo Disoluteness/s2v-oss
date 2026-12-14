@@ -3,7 +3,7 @@
   "pipeline_key": "animated_explainer",
   "display_name": "Animated Explainer",
   "description": "Create short explainer videos from a topic or script using structured narration, visual beats, captions, and a planned motion-graphics render path.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "category": "animated_explainer",
   "status": "beta",
   "default_language": "zh-CN",
@@ -11,9 +11,10 @@
   "supported_platforms": ["douyin", "xiaohongshu", "bilibili", "wechat_channels", "generic"],
   "supported_aspect_ratios": ["9:16", "1:1", "16:9"],
   "required_capabilities": ["llm_generation", "subtitle_generation", "video_composition", "storage"],
-  "optional_capabilities": ["tts", "music_generation", "image_generation", "audio_processing"],
+  "optional_capabilities": ["tts", "music_generation", "image_generation", "audio_processing", "web_research"],
   "artifact_contracts": {
     "intake_brief": {"schema_key": "intake_brief.v1", "description": "Normalized topic, script, target audience, duration, and format."},
+    "research_brief": {"schema_key": "research_brief.v1", "description": "Linked, dated sources for the topic, or an explicit statement that research was disabled, empty or failed."},
     "production_plan": {"schema_key": "production_plan.v1", "description": "Explainer thesis, structure, visual treatment, and production constraints."},
     "spoken_script": {"schema_key": "spoken_script.v1", "description": "Timed narration segments and captions."},
     "shot_list": {"schema_key": "shot_list.v1", "description": "Scene-by-scene visual beat plan for motion graphics."},
@@ -35,6 +36,7 @@
       "data_or_process_explainer"
     ],
     "render_maturity": "planned_motion_graphics",
+    "research_policy": "Optional web research before planning. No key means research_brief says disabled and lists the questions; a failed search says failed. Sources are carried as returned, never written by the system.",
     "migration_policy": "This beta pipeline validates orchestration and planning before the V5 composition graph renderer."
   },
   "stages": [
@@ -58,12 +60,43 @@
       "timeout_seconds": 120
     },
     {
-      "stage_key": "plan",
-      "display_name": "Explainer Plan",
-      "description": "Create the explanatory thesis, structure, visual metaphor, motion approach, and production assumptions.",
+      "stage_key": "research",
+      "display_name": "Fact Research",
+      "description": "Search for dated, linked sources on the topic before a line is written, and stop for a human to decide whether the evidence is good enough to explain. When no search key is configured the brief states that research is disabled and lists the questions to answer by hand; it never presents invented facts.",
       "order": 2,
       "depends_on_stage_keys": ["intake"],
       "input_artifacts": [{"artifact_type": "intake_brief", "schema_key": "intake_brief.v1"}],
+      "output_artifacts": [{"artifact_type": "research_brief", "schema_key": "research_brief.v1"}],
+      "tool_requirements": [{"capability": "web_research", "required": false, "selector_policy": "best_available", "dispatch_policy": "planned"}],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "claims carry a dated source",
+          "research disabled rather than invented",
+          "source recency fits the topic",
+          "no link means no claim",
+          "enough evidence for the target duration"
+        ],
+        "success_criteria": ["Every factual claim the script will make traces to a listed source, or the brief states that research is disabled."]
+      },
+      "dispatch_policy": {"mode": "agent_runner", "auto_dispatch_required_tools": false, "idempotency_scope": "run_stage"},
+      "success_criteria": ["Brief lists linked sources with fetch times, or says plainly that research was disabled, empty or failed."],
+      "required_input_artifacts": ["intake_brief"],
+      "output_artifact_types": ["research_brief"],
+      "required_capabilities": [],
+      "optional_capabilities": ["web_research"],
+      "requires_human_review": true,
+      "timeout_seconds": 300
+    },
+    {
+      "stage_key": "plan",
+      "display_name": "Explainer Plan",
+      "description": "Create the explanatory thesis, structure, visual metaphor, motion approach, and production assumptions.",
+      "order": 3,
+      "depends_on_stage_keys": ["research"],
+      "input_artifacts": [{"artifact_type": "intake_brief", "schema_key": "intake_brief.v1"}, {"artifact_type": "research_brief", "schema_key": "research_brief.v1"}],
       "output_artifacts": [{"artifact_type": "production_plan", "schema_key": "production_plan.v1"}],
       "tool_requirements": [
         {"capability": "llm_generation", "required": true, "selector_policy": "configured_planner", "dispatch_policy": "agent_runner"},
@@ -81,7 +114,7 @@
       },
       "dispatch_policy": {"mode": "agent_runner", "auto_dispatch_required_tools": false, "idempotency_scope": "run_stage"},
       "success_criteria": ["Plan contains a thesis, structure, visual direction, and production assumptions."],
-      "required_input_artifacts": ["intake_brief"],
+      "required_input_artifacts": ["intake_brief", "research_brief"],
       "output_artifact_types": ["production_plan"],
       "required_capabilities": ["llm_generation", "video_composition"],
       "optional_capabilities": ["image_generation", "tts", "music_generation"],
@@ -92,7 +125,7 @@
       "stage_key": "script",
       "display_name": "Narration Script",
       "description": "Turn the approved plan into timed narration and short captions.",
-      "order": 3,
+      "order": 4,
       "depends_on_stage_keys": ["plan"],
       "input_artifacts": [
         {"artifact_type": "intake_brief", "schema_key": "intake_brief.v1"},
@@ -120,7 +153,7 @@
       "stage_key": "storyboard",
       "display_name": "Visual Beat Plan",
       "description": "Map narration to motion-graphics scenes, diagrams, text beats, and supporting imagery.",
-      "order": 4,
+      "order": 5,
       "depends_on_stage_keys": ["script"],
       "input_artifacts": [{"artifact_type": "spoken_script", "schema_key": "spoken_script.v1"}],
       "output_artifacts": [{"artifact_type": "shot_list", "schema_key": "shot_list.v1"}],
@@ -148,7 +181,7 @@
       "stage_key": "asset_generation",
       "display_name": "Explainer Assets",
       "description": "Generate or collect narration, subtitles, music, diagrams, and reference visuals.",
-      "order": 5,
+      "order": 6,
       "depends_on_stage_keys": ["storyboard"],
       "input_artifacts": [
         {"artifact_type": "shot_list", "schema_key": "shot_list.v1"},
@@ -175,7 +208,7 @@
       "stage_key": "edit",
       "display_name": "Motion Edit Plan",
       "description": "Create the timeline, text overlays, diagram beats, transitions, and audio mix plan.",
-      "order": 6,
+      "order": 7,
       "depends_on_stage_keys": ["asset_generation"],
       "input_artifacts": [
         {"artifact_type": "shot_list", "schema_key": "shot_list.v1"},
@@ -197,7 +230,7 @@
       "stage_key": "compose",
       "display_name": "Compose Explainer",
       "description": "Render the explainer from the edit plan and available media. In V3 this is planned but not auto-dispatched to the avatar-specific FFmpeg path.",
-      "order": 7,
+      "order": 8,
       "depends_on_stage_keys": ["edit"],
       "input_artifacts": [
         {"artifact_type": "edit_plan", "schema_key": "edit_plan.v1"},
@@ -222,7 +255,7 @@
       "stage_key": "final_review",
       "display_name": "Final Review",
       "description": "Human review of the explainer render before export.",
-      "order": 8,
+      "order": 9,
       "depends_on_stage_keys": ["compose"],
       "input_artifacts": [{"artifact_type": "render_summary", "schema_key": "render_summary.v1"}],
       "output_artifacts": [{"artifact_type": "review_notes", "schema_key": "review_notes.v1"}],
@@ -253,7 +286,7 @@
       "stage_key": "export",
       "display_name": "Export Package",
       "description": "Create the final publish package and access links.",
-      "order": 9,
+      "order": 10,
       "depends_on_stage_keys": ["final_review"],
       "input_artifacts": [
         {"artifact_type": "render_summary", "schema_key": "render_summary.v1"},

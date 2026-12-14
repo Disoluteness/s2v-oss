@@ -710,6 +710,42 @@
         "notes": ["Same manifest and query produce the same ranking; every score is recomputable from the manifest."]
       },
       "fallback_tool_keys": []
+    },
+    {
+      "tool_key": "tavily_web_research",
+      "display_name": "Tavily Web Research",
+      "description": "Fetches dated, linked sources for a topic so a script can cite what it claims. Without a search key this capability is unavailable and the research stage records research as disabled; it never invents facts to fill the gap.",
+      "capability": "web_research",
+      "provider": "tavily",
+      "runtime_type": "api",
+      "required_env_vars": ["TAVILY_API_KEY"],
+      "best_for": [
+        "fact-checked explainers",
+        "citations before scripting",
+        "topic recency checks"
+      ],
+      "input_contract": {
+        "required": ["topic"],
+        "properties": {
+          "topic": "The subject to research, taken from the intake brief.",
+          "questions": "Questions the brief must answer; each becomes a follow-up query.",
+          "max_sources": "Upper bound on returned sources, 1 to 12."
+        }
+      },
+      "output_contract": {
+        "artifact_type": "research_brief",
+        "schema_key": "research_brief.v1"
+      },
+      "resource_profile": {
+        "expected_latency_seconds": 8,
+        "network_required": true
+      },
+      "quality_profile": {
+        "tier": "draft",
+        "deterministic": false,
+        "notes": ["Results depend on the search index at fetch time; the brief records fetched_at so staleness is visible."]
+      },
+      "fallback_tool_keys": []
     }
   ]
 }

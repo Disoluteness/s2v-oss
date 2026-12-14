@@ -17,6 +17,28 @@
 
 ### Added
 
+- **研究阶段与来源简报**（P7，工具目录 30 → 31；流水线仍 11 条）：
+  - 新包 `packages/research_kit`：`WebResearcher` 负责「检索 → 去重 → 排序 → 简报」，
+    用 `urllib` 直连搜索 API，不引入 SDK 依赖。状态只允许四种：`ok`（有来源）/
+    `empty`（查了但没有）/ `disabled`（没配密钥）/ `failed`（检索失败）——
+    **没有「ok 但空列表」**。
+  - 新工具 `tavily_web_research`（能力类 `web_research`，`api` 运行时）：
+    缺 `TAVILY_API_KEY` 时 `unavailable`，`missing_dependencies` 如实记录
+    `env:TAVILY_API_KEY`；配了密钥时 `available`。
+  - `animated_explainer` 在 `intake` 与 `plan` 之间插入 `research` 人工关口
+    （9 → 10 阶段）：输出 `research_brief`，`plan` 把它列为必需输入。
+    研究是**可选能力**——缺密钥时预检标 `degraded` 而不是 `blocked`，run 照常
+    推进到关口，等人确认「这次不查资料」后继续。
+  - 新产物 `research_brief.v1`：`ok` 必须至少一条来源且每条都是绝对 http(s) 链接；
+    `disabled` / `empty` / `failed` 一律不许带来源。状态与内容互相校验，
+    不允许把「没查」写成「查过」，也不允许把来源挂在「未启用」上。
+  - 简报只搬运 provider 返回的标题、摘要、链接与时间（`published_at` / `fetched_at`），
+    **不合成结论句**：审核者能看到哪句话来自哪一页。
+  - 门禁新增第 30 节（6 项：工具与依赖 / 产线关口 / run 停在研究 / 状态与来源自洽 /
+    disabled 有解释 / 批准后推进到 plan）；第 25 节工具钉值 30 → 31，
+    总项数 427 → 433 / 431 → 437。
+  - 无新表、无迁移、无新端点、无新错误码；OpenAPI 计数不变（126 / 158）。
+
 - **素材检索与纪录片蒙太奇**（P6，零 key 出片；工具目录 29 → 30，流水线 10 → 11）：
   - 新包 `packages/footage_kit`：manifest 驱动、离线、确定性检索。关键词与标签**字面匹配**
     （不做 embedding / 向量索引），打分权重公开可复算：标签命中 8 / 标题 3 / 描述 1 /

@@ -326,7 +326,7 @@ apps/worker/      后台作业 Worker（队列消费、provider 轮询、FFmpeg�
 apps/web/         内置 Web 工作台（无前端构建步骤的 FastAPI 页面）
 packages/         provider 适配器、权限、工具契约等领域包
 pipelines/        流水线 DSL 定义（11 条）
-tool_catalog/     运行时工具目录（30 个工具）
+tool_catalog/     运行时工具目录（31 个工具）
 sdk/python/       Python SDK（零依赖）+ s2v CLI
 sdk/typescript/   TypeScript SDK
 examples/         curl / Python / TypeScript 端到端示例
@@ -362,10 +362,10 @@ tests/            812 项 pytest
 
 ## 版本与许可
 
-发布版本 **1.0.1**（2026-11-09），服务端 API 版本 **1.1.0**（兼容策略见 `docs/API_STABILITY.md`）。
-本版内容：供应商密钥的网页维护（`/settings`）、三条素材剪辑流水线
-（`talking_head` / `podcast_repurpose` / `cinematic`）、决策审计日志
-（`GET /api/runs/{run_id}/decision-log`）。
+发布版本 **1.0.6**（2026-12-14），服务端 API 版本 **1.1.0**（兼容策略见 `docs/API_STABILITY.md`）。
+本版内容：解释器产线的**研究阶段**——配了搜索密钥时写入带日期与链接的来源，
+没配时如实标注 `research_status: disabled` 并列出要人工回答的问题，绝不编造事实；
+`animated_explainer` 因此从 9 阶段变 10 阶段，研究关口挡在计划之前。
 各版本的变更内容、升级步骤与已知限制见 [`docs/VERSIONS.md`](docs/VERSIONS.md)。
 
 数据库 37 张表，迁移 head `20261109_0023`。

@@ -39,7 +39,7 @@ def test_load_animated_explainer_pipeline() -> None:
 
     assert pipeline.pipeline_key == "animated_explainer"
     assert pipeline.display_name == "Animated Explainer"
-    assert pipeline.version == "0.4.0"
+    assert pipeline.version == "0.5.0"
     assert pipeline.status == "beta"
     assert pipeline.category == "animated_explainer"
     assert pipeline.metadata["roadmap_version"] == "V3.2"
@@ -48,6 +48,16 @@ def test_load_animated_explainer_pipeline() -> None:
     assert {"subtitle_generation", "video_composition", "storage"}.issubset(
         set(pipeline.required_capabilities)
     )
+    assert "web_research" in pipeline.optional_capabilities
+    research_stage = next(stage for stage in pipeline.stages if stage.stage_key == "research")
+    assert research_stage.order == 2
+    assert research_stage.requires_human_review is True
+    assert research_stage.required_capabilities == []
+    assert research_stage.optional_capabilities == ["web_research"]
+    assert research_stage.output_artifact_types == ["research_brief"]
+    plan_stage = next(stage for stage in pipeline.stages if stage.stage_key == "plan")
+    assert plan_stage.depends_on_stage_keys == ["research"]
+    assert "research_brief" in plan_stage.required_input_artifacts
     compose_stage = next(stage for stage in pipeline.stages if stage.stage_key == "compose")
     assert compose_stage.dispatch_policy is not None
     assert compose_stage.dispatch_policy.auto_dispatch_required_tools is False

@@ -48,6 +48,7 @@ from apps.api.app.models import (
     TtsGenerateRequest,
 )
 from apps.api.app.run_gate import RunGateError
+from packages.agent_runner.runner import RuleBasedAgentRunner
 from packages.compose_kit import FfmpegComposeResult
 from packages.edit_kit import FfmpegEditResult
 from packages.media_analysis_kit import (
@@ -60,6 +61,7 @@ from packages.media_analysis_kit import (
 )
 from packages.pipeline_kit.loader import PipelineLoader
 from packages.provider_kit import DashScopeAvatarVideoAdapter
+from packages.research_kit import WebResearcher
 from packages.tool_kit.registry import ToolRegistry
 
 
@@ -693,7 +695,14 @@ def test_database_store_animated_explainer_smoke_reaches_final_review(tmp_path) 
     Base.metadata.create_all(engine)
     pipeline = PipelineLoader().get_pipeline("animated_explainer")
     session = Session(engine)
-    store = DatabaseStore(session)
+    # Research is pinned to "disabled" so this smoke test never depends on a
+    # search key (or the network) being present on the machine running it.
+    store = DatabaseStore(
+        session,
+        agent_runner=RuleBasedAgentRunner(
+            researcher=WebResearcher(disabled_reason="disabled in tests")
+        ),
+    )
     project = store.create_project(ProjectCreate(title="Sky explainer"))
     run = store.create_run(
         project_id=project.project_id,
@@ -706,6 +715,11 @@ def test_database_store_animated_explainer_smoke_reaches_final_review(tmp_path) 
         pipeline=pipeline,
     )
     started = store.start_run(run.run_id)
+    research_reviewed = store.review_stage(
+        run.run_id,
+        "research",
+        ApprovalRequest(decision="approved"),
+    )
     plan_reviewed = store.review_stage(run.run_id, "plan", ApprovalRequest(decision="approved"))
     script_reviewed = store.review_stage(
         run.run_id,
@@ -722,7 +736,9 @@ def test_database_store_animated_explainer_smoke_reaches_final_review(tmp_path) 
 
     assert started is not None
     assert started.pipeline_key == "animated_explainer"
-    assert started.current_stage_key == "plan"
+    assert started.current_stage_key == "research"
+    assert research_reviewed is not None
+    assert research_reviewed.current_stage_key == "plan"
     assert plan_reviewed is not None
     assert plan_reviewed.current_stage_key == "script"
     assert script_reviewed is not None
@@ -732,6 +748,10 @@ def test_database_store_animated_explainer_smoke_reaches_final_review(tmp_path) 
     assert storyboard_reviewed.current_stage_key == "final_review"
     assert artifacts is not None
     current_payloads = {artifact.artifact_type: artifact.payload for artifact in artifacts}
+    # The gate was shown a brief that says "no research", not an empty one that
+    # could be mistaken for "we looked and there was nothing".
+    assert current_payloads["research_brief"]["research_status"] == "disabled"
+    assert current_payloads["research_brief"]["sources"] == []
     assert current_payloads["render_summary"] == {
         "stage_key": "compose",
         "status": "placeholder",

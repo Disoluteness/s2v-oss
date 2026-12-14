@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 
 class ArtifactPayloadModel(BaseModel):
@@ -400,6 +408,57 @@ class StoryOutlinePayload(ArtifactPayloadModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class ResearchSourcePayload(ArtifactPayloadModel):
+    title: str
+    url: str
+    snippet: str = ""
+    published_at: str | None = None
+    fetched_at: str
+    query: str | None = None
+
+
+class ResearchBriefPayload(ArtifactPayloadModel):
+    """The research stage's answer, including the answer "no research happened".
+
+    The status and the sources are validated against each other: ``ok`` must
+    carry at least one link, and every non-``ok`` status must carry none. A
+    brief that says "researched" while listing nothing, or says "disabled"
+    while listing pages, is rejected — that is the machine-checkable half of
+    "do not invent facts".
+    """
+
+    version: str = "1.0"
+    language: str = "zh-CN"
+    topic: str = Field(min_length=1)
+    research_status: Literal["ok", "empty", "disabled", "failed"]
+    provider: str | None = None
+    generated_at: str
+    questions: list[str] = Field(default_factory=list)
+    sources: list[ResearchSourcePayload] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+    @field_validator("sources")
+    @classmethod
+    def _sources_are_absolute_links(
+        cls, sources: list[ResearchSourcePayload]
+    ) -> list[ResearchSourcePayload]:
+        for source in sources:
+            parts = urlsplit(source.url)
+            if parts.scheme not in {"http", "https"} or not parts.netloc:
+                raise ValueError(f"source {source.url!r} is not an absolute http(s) link")
+        return sources
+
+    @model_validator(mode="after")
+    def _status_matches_sources(self) -> ResearchBriefPayload:
+        if self.research_status == "ok" and not self.sources:
+            raise ValueError("research_status 'ok' must carry at least one source")
+        if self.research_status != "ok" and self.sources:
+            raise ValueError(
+                f"research_status {self.research_status!r} cannot carry sources"
+            )
+        return self
+
+
 class ArtifactValidationError(ValueError):
     def __init__(
         self,
@@ -675,6 +734,16 @@ def _default_schemas() -> list[ArtifactSchemaDefinition]:
             # Deliberately not placeholder-permitted: this artifact is the
             # gate's own verdict. A placeholder here would let a composition
             # bypass look like a performed check.
+            allow_placeholder=False,
+        ),
+        ArtifactSchemaDefinition(
+            "research_brief",
+            "1.0",
+            "research_brief.v1",
+            ResearchBriefPayload,
+            # Same reasoning as pre_render_check: the brief is the stage's
+            # answer about whether research happened. A placeholder would let
+            # "we did not search" pass as "we searched and found this".
             allow_placeholder=False,
         ),
     ]

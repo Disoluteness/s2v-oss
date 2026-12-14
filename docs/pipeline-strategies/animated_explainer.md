@@ -33,6 +33,23 @@ to the avatar-specific compose path.
   and aspect ratio.
 - Preserve user wording and avoid adding unverified claims.
 
+`research`
+
+- Search for dated, linked sources before a line is written, and stop for a
+  human to decide whether the evidence is good enough to explain.
+- Four honest answers, no fifth: `ok` (sources found, each with an absolute
+  http(s) link), `empty` (searched, nothing found), `disabled` (no search key),
+  `failed` (provider error, reason recorded). "ok with an empty list" is
+  rejected by `research_brief.v1`, so the artifact cannot claim research that
+  did not happen.
+- Carry what the provider returned — title, excerpt, link, `published_at`,
+  `fetched_at` — and do not write a claim sentence. The reviewer must be able to
+  see which words came from which page.
+- A missing key degrades this stage (`degraded`, not `blocked`): the run still
+  reaches the gate, where a human confirms "explain from what we know" or sends
+  it back. Requiring a search quota to use the line would make the optional
+  capability into a hard dependency.
+
 `plan`
 
 - Define one clear explanatory thesis.

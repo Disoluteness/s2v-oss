@@ -3529,8 +3529,8 @@ def verify_release(base_url: str) -> None:
     tools = call(base_url, "GET", "/api/tools")
     tool_keys = [entry.get("tool_key") for entry in tools]
     check(
-        "工具目录恰好 30 个且 tool_key 唯一（P5 三件增强工具 + P6 本地素材库在册）",
-        len(tools) == 30 and len(set(tool_keys)) == len(tool_keys),
+        "工具目录恰好 31 个且 tool_key 唯一（P5 三件增强 + P6 本地素材库 + P7 研究检索在册）",
+        len(tools) == 31 and len(set(tool_keys)) == len(tool_keys),
         len(tools),
     )
 
@@ -4020,6 +4020,135 @@ def _remaining_seconds(expires_at: str) -> float:
 # --------------------------------------------------------------------------- #
 
 
+def verify_research_stage(base_url: str) -> None:
+    """P7: the research stage answers "no research" instead of inventing sources.
+
+    A deployment without a search key still has to run the explainer line. The
+    machine-checkable half is the agreement between ``research_status`` and
+    ``sources``: ``ok`` with no link, or ``disabled`` with links, would both be
+    lies the reviewer cannot see from the page alone.
+    """
+
+    section("30. 研究阶段（P7）：无密钥降级 / 状态与来源自洽 / 研究关口先于计划")
+
+    tools = call(base_url, "GET", "/api/tools")
+    research_tool = next(
+        (tool for tool in tools if tool.get("tool_key") == "tavily_web_research"),
+        None,
+    )
+    check(
+        "工具目录在册 web_research 工具",
+        bool(research_tool) and research_tool.get("capability") == "web_research",
+        research_tool or [tool.get("tool_key") for tool in tools][-5:],
+    )
+    check(
+        "缺 TAVILY_API_KEY 时依赖如实记录（有 key 时状态为 available）",
+        research_tool is not None
+        and (
+            research_tool.get("status") == "available"
+            or any(
+                "TAVILY_API_KEY" in str(dependency)
+                for dependency in research_tool.get("missing_dependencies") or []
+            )
+        ),
+        (research_tool or {}).get("missing_dependencies"),
+    )
+
+    pipelines = call(base_url, "GET", "/api/pipelines")
+    explainer = next(
+        (entry for entry in pipelines if entry.get("pipeline_key") == "animated_explainer"),
+        None,
+    )
+    research_stage = None
+    if explainer:
+        research_stage = next(
+            (
+                stage
+                for stage in explainer.get("stages", [])
+                if stage.get("stage_key") == "research"
+            ),
+            None,
+        )
+    check(
+        "animated_explainer 在研究关口接受 research_brief，且 web_research 只是可选能力",
+        bool(research_stage)
+        and research_stage.get("requires_human_review") is True
+        and research_stage.get("output_artifact_types") == ["research_brief"]
+        and research_stage.get("optional_capabilities") == ["web_research"],
+        research_stage,
+    )
+
+    project = call(
+        base_url,
+        "POST",
+        "/api/projects",
+        {"title": f"研究阶段验证 {datetime.now(UTC):%H:%M:%S}"},
+    )
+    run = call(
+        base_url,
+        "POST",
+        f"/api/projects/{project['project_id']}/runs",
+        {
+            "pipeline_key": "animated_explainer",
+            "raw_script": "为什么天空是蓝色的？",
+            "target_platform": "douyin",
+        },
+    )
+    run_id = run["run_id"]
+    started = call(base_url, "POST", f"/api/runs/{run_id}/start", {})
+    check(
+        "研究关口挡在计划之前：run 停在 research",
+        started.get("current_stage_key") == "research",
+        started.get("current_stage_key"),
+    )
+
+    artifacts = call(base_url, "GET", f"/api/runs/{run_id}/artifacts")
+    brief = next(
+        (
+            artifact.get("payload") or {}
+            for artifact in artifacts
+            if artifact.get("artifact_type") == "research_brief"
+        ),
+        {},
+    )
+    status = brief.get("research_status")
+    sources = brief.get("sources") or []
+    check(
+        "研究简报状态与来源自洽（ok 才有来源，且每条都是 http 链接）",
+        status in {"ok", "empty", "disabled", "failed"}
+        and (bool(sources) if status == "ok" else not sources)
+        and all(str(source.get("url", "")).startswith("http") for source in sources),
+        {"status": status, "sources": [source.get("url") for source in sources]},
+    )
+    check(
+        "无密钥时如实标 disabled 并给出解释，而不是空结果",
+        status != "disabled" or bool(brief.get("notes")),
+        brief.get("notes"),
+    )
+
+    requests = call(base_url, "GET", f"/api/runs/{run_id}/review-requests")
+    check(
+        "研究关口已开出待审请求",
+        any(request.get("stage_key") == "research" for request in requests),
+        [request.get("stage_key") for request in requests],
+    )
+
+    approved = call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/stages/research/review",
+        {"decision": "approved", "comment": "部署验证：研究未启用，按已知信息继续"},
+    )
+    check(
+        "批准研究关口后 run 推进到 plan",
+        approved.get("current_stage_key") == "plan",
+        approved.get("current_stage_key"),
+    )
+
+
+# --------------------------------------------------------------------------- #
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
@@ -4056,6 +4185,7 @@ def main() -> int:
         verify_pre_render_gate(base_url)
         verify_selector_dimensions(base_url)
         verify_footage_search_and_montage(base_url)
+        verify_research_stage(base_url)
 
         print("\n=== 可直接在浏览器打开的地址 ===")
         print(f"  {base_url}/dashboard                                  （审核收件箱）")
