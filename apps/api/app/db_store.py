@@ -133,6 +133,7 @@ from apps.api.app.models import (
     ManifestActionResult,
     MediaAnalysisRequest,
     MediaAnalysisResult,
+    MotionRenderRequest,
     MusicGenerateRequest,
     ObservabilityCost,
     ObservabilityEvents,
@@ -3563,6 +3564,31 @@ class DatabaseStore:
                 "the artifacts under review changed; open a new review request",
                 details={"current_artifact_scope": current_scope},
             )
+        if payload.decision in {
+            ReviewDecisionType.APPROVE,
+            ReviewDecisionType.APPROVE_WITH_CHANGES,
+        }:
+            # A gate approves what exists. For stages whose runner writes the
+            # artifact before opening the gate this is already true. It matters
+            # where a separate call produces the output (the local motion
+            # renderer): the gate opens with an empty scope, and without this
+            # check a reviewer could approve the render stage before the film
+            # exists and complete the run with nothing to show.
+            missing_outputs = self._missing_declared_outputs(
+                record,
+                stage_key=stage.stage_key,
+                scope=current_scope,
+            )
+            if missing_outputs:
+                raise ReviewGateError(
+                    "stage_outputs_missing",
+                    f"stage {stage.stage_key} has not produced its declared output yet",
+                    details={
+                        "stage_key": stage.stage_key,
+                        "missing_artifact_types": missing_outputs,
+                        "current_artifact_scope": current_scope,
+                    },
+                )
         requested_refs = self._normalize_artifact_refs(payload.artifact_refs)
         if requested_refs and not self._scope_refs_subset(requested_refs, current_scope):
             raise ReviewGateError(
@@ -3946,6 +3972,24 @@ class DatabaseStore:
             }
 
         return keyed(snapshot) == keyed(current)
+
+    def _missing_declared_outputs(
+        self,
+        record: ProductionRunRecord,
+        *,
+        stage_key: str,
+        scope: list[dict],
+    ) -> list[str]:
+        """Declared output artifact types that are not yet present on the stage."""
+
+        pipeline = self._pipeline_for_run_record(record)
+        definition = next(
+            (item for item in pipeline.stages if item.stage_key == stage_key),
+            None,
+        )
+        declared = list(definition.output_artifact_types) if definition is not None else []
+        present = {str(item.get("artifact_type")) for item in scope}
+        return [artifact_type for artifact_type in declared if artifact_type not in present]
 
     @staticmethod
     def _normalize_artifact_refs(
@@ -4665,6 +4709,46 @@ class DatabaseStore:
                 payload=exc.to_payload(),
             )
             return None
+
+    def _refresh_open_review_scope(self, record: ProductionRunRecord, stage_key: str) -> None:
+        """Re-snapshot an open gate after a tool produced the artifact it waits for.
+
+        Only the request's artifact scope changes. The iteration, the round limit
+        and the decision log are untouched because no reviewer has said anything
+        yet — and a gate with no open request (already decided, never opened) is
+        left alone.
+        """
+
+        stage = next(
+            (
+                item
+                for item in self._ordered_stage_records(record)
+                if item.stage_key == stage_key
+            ),
+            None,
+        )
+        if stage is None or stage.status != StageStatus.WAITING_REVIEW.value:
+            return
+        request = self.reviews.find_open_request(stage_run_id=stage.id)
+        if request is None:
+            return
+        scope = self._artifact_scope_for_stage(record.id, stage_key)
+        refreshed = self.reviews.refresh_request_artifact_scope(
+            request.review_request_id,
+            artifact_scope=scope,
+        )
+        if refreshed is None:
+            return
+        self._append_stage_event(
+            record,
+            stage,
+            "stage.review.scope_refreshed",
+            message="Review scope updated with the artifact this gate was waiting for.",
+            payload={
+                "review_request_id": refreshed.review_request_id,
+                "artifact_count": len(scope),
+            },
+        )
 
     def _clear_stage_invalidation(
         self,
@@ -6920,6 +7004,259 @@ class DatabaseStore:
         self._record_generated_asset_event(invocation, asset, "Video composed with FFmpeg.")
         self.session.commit()
         return invocation, asset, render_summary
+
+    def render_motion(
+        self,
+        run_id: str,
+        payload: MotionRenderRequest,
+        *,
+        actor_id: str | None = None,
+        actor_display_name: str | None = None,
+    ) -> tuple[ToolInvocation, Asset, Artifact] | None:
+        """Render a ``motion_script`` artifact to an MP4 with the local engine.
+
+        Deliberately *not* behind the pre-render promise gate: that gate asks
+        whether the footage a plan promises can be delivered, and a motion
+        script's frames are drawn rather than sourced, so there is no footage
+        to under-deliver. The cost gate still runs — it is free, but the team
+        ceiling applies to every dispatch, paid or not.
+
+        The script pins the canvas and the timeline; the request may only add
+        audio and encode tuning, so the report always describes the artifact
+        the reviewer approved.
+        """
+
+        if self.runs.get_run(run_id) is None:
+            return None
+        # A render belongs to the render stage when the pipeline has one; an
+        # explicit stage_run_id still wins for callers that know better.
+        stage_run_id = payload.stage_run_id or self._stage_run_id(run_id, "render")
+        # Imported here, not at module scope: the contracts stay importable in
+        # an API process that has no Pillow, and an unrouted deployment only
+        # finds out what it is missing when someone asks for a motion render.
+        from packages.motion_kit.models import (
+            ImageScene,
+            MotionRenderReportPayload,
+            MotionScriptPayload,
+        )
+        from packages.motion_kit.renderer import MotionRenderer, MotionRenderOptions
+        from packages.motion_kit.templates import MotionAssetError
+
+        renderer = MotionRenderer()
+        if not renderer.check_availability():
+            raise ValueError("ffmpeg is required to render a motion script")
+        script_artifact = self._artifact_for_run(
+            run_id,
+            payload.motion_script_artifact_id,
+            artifact_type="motion_script",
+        )
+        if script_artifact is None:
+            raise ValueError("motion_script_artifact_id does not belong to this run")
+        try:
+            script = MotionScriptPayload.model_validate(script_artifact.payload)
+        except ValueError as exc:
+            raise ValueError(f"motion_script artifact is not renderable: {exc}") from exc
+
+        self._assert_budget_allows(
+            run_id,
+            estimated_cost=0.0,
+            operation="render_motion",
+        )
+
+        narration_asset = self._asset_for_run(run_id, payload.narration_audio_asset_id)
+        music_asset = self._asset_for_run(run_id, payload.music_asset_id)
+        if payload.narration_audio_asset_id is not None and narration_asset is None:
+            raise ValueError("narration_audio_asset_id does not belong to this run")
+        if payload.music_asset_id is not None and music_asset is None:
+            raise ValueError("music_asset_id does not belong to this run")
+
+        image_assets: dict[str, Asset] = {}
+        for scene in script.scenes:
+            if not isinstance(scene, ImageScene):
+                continue
+            asset_id = scene.content.image_asset_id
+            if asset_id in image_assets:
+                continue
+            asset = self._asset_for_run(run_id, asset_id)
+            if asset is None:
+                raise ValueError(
+                    f"image scene {scene.scene_id!r} references asset {asset_id!r} "
+                    "that does not belong to this run"
+                )
+            image_assets[asset_id] = asset
+
+        with tempfile.TemporaryDirectory(prefix="motion-render-") as tmpdir:
+            temp_root = Path(tmpdir)
+            asset_paths = {
+                asset_id: str(self._write_asset_to_temp(asset, temp_root, "image.png"))
+                for asset_id, asset in image_assets.items()
+            }
+            narration_path = (
+                self._write_asset_to_temp(narration_asset, temp_root, "narration.audio")
+                if narration_asset is not None
+                else None
+            )
+            music_path = (
+                self._write_asset_to_temp(music_asset, temp_root, "music.audio")
+                if music_asset is not None
+                else None
+            )
+            options = MotionRenderOptions(
+                crf=20 if payload.crf is None else payload.crf,
+                preset=payload.preset or "medium",
+                narration_path=narration_path,
+                music_path=music_path,
+                bgm_volume=payload.bgm_volume,
+                timeout_seconds=payload.timeout_seconds or 900,
+                grain=payload.grain,
+            )
+            output_path = temp_root / "motion.mp4"
+            try:
+                result = renderer.render(
+                    script,
+                    output_path=output_path,
+                    assets=asset_paths,
+                    options=options,
+                )
+            except MotionAssetError as exc:
+                raise ValueError(str(exc)) from exc
+            output_bytes = output_path.read_bytes()
+
+        request_payload = payload.model_dump()
+        invocation = self.tool_invocations.create_invocation(
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            tool_key="local_motion_renderer",
+            provider="local",
+            request_payload=request_payload,
+            response_payload={
+                "width": result.width,
+                "height": result.height,
+                "fps": result.fps,
+                "duration_seconds": result.duration_seconds,
+                "frame_count": result.frame_count,
+                "has_audio": result.has_audio,
+                "scene_count": len(result.scenes),
+                "transition_count": len(result.transitions),
+                "palette": result.palette,
+                "font_family": result.font_family,
+                "warnings": result.notes,
+                "command": result.command,
+            },
+            status=ToolInvocationStatus.SUCCEEDED,
+            cost=0.0,
+            duration_ms=round(result.duration_seconds * 1000),
+        )
+        asset = self._create_generated_asset(
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            asset_type="rendered_video",
+            provider="local",
+            tool_key="local_motion_renderer",
+            filename=payload.filename,
+            content=output_bytes,
+            mime_type="video/mp4",
+            duration_ms=round(result.duration_seconds * 1000),
+            width=result.width,
+            height=result.height,
+            asset_metadata={
+                **payload.asset_metadata,
+                "renderer": "local_motion_renderer",
+                "motion_script_artifact_id": script_artifact.artifact_id,
+                "palette": result.palette,
+                "font_family": result.font_family,
+                "fps": result.fps,
+                "frame_count": result.frame_count,
+                "narration_audio_asset_id": (
+                    narration_asset.asset_id if narration_asset is not None else None
+                ),
+                "music_asset_id": music_asset.asset_id if music_asset is not None else None,
+                "tool_invocation_id": invocation.invocation_id,
+            },
+        )
+        report_payload = MotionRenderReportPayload.model_validate(
+            {
+                "version": "1.0",
+                "status": "rendered",
+                "renderer": "local_motion_renderer",
+                "motion_script_artifact_id": script_artifact.artifact_id,
+                "output": {
+                    "asset_id": asset.asset_id,
+                    "filename": asset.asset_metadata.get("filename") or payload.filename,
+                    "width": result.width,
+                    "height": result.height,
+                    "fps": result.fps,
+                    "duration_seconds": result.duration_seconds,
+                    "frame_count": result.frame_count,
+                    "codec": result.codec,
+                    "pixel_format": result.pixel_format,
+                    "file_size": asset.file_size,
+                    "checksum": asset.checksum,
+                },
+                "settings": {
+                    "crf": options.crf,
+                    "preset": options.preset,
+                    "palette": result.palette,
+                    "font_family": result.font_family,
+                    "grain": options.grain,
+                },
+                "audio": {
+                    "has_audio": result.has_audio,
+                    "narration_asset_id": (
+                        narration_asset.asset_id if narration_asset is not None else None
+                    ),
+                    "music_asset_id": music_asset.asset_id if music_asset is not None else None,
+                    "bgm_volume": options.bgm_volume,
+                },
+                "timeline": {
+                    "scene_count": len(result.scenes),
+                    "scenes": [
+                        {
+                            "scene_id": entry.scene_id,
+                            "template": entry.template,
+                            "start_seconds": entry.start_seconds,
+                            "end_seconds": entry.end_seconds,
+                            "frame_count": entry.frame_count,
+                        }
+                        for entry in result.scenes
+                    ],
+                    "transitions": [
+                        {
+                            "at_seconds": entry.at_seconds,
+                            "kind": entry.kind,
+                            "duration_seconds": entry.duration_seconds,
+                        }
+                        for entry in result.transitions
+                    ],
+                },
+                "notes": list(result.notes),
+            }
+        ).model_dump()
+        report = self.artifacts.append_artifact(
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            stage_key="render",
+            artifact_type="motion_render_report",
+            payload=report_payload,
+            producer="local_motion_renderer",
+            derived_from=[
+                {"artifact_id": script_artifact.artifact_id, "artifact_type": "motion_script"}
+            ],
+        )
+        self._record_generated_asset_event(
+            invocation,
+            asset,
+            "Motion script rendered to video with the local renderer.",
+            operation="render_motion",
+        )
+        # The render gate opened before this report existed, so its pending
+        # request is re-snapshotted to include it; a request that was already
+        # decided is left as it was judged.
+        record = self._get_run_record(run_id)
+        if record is not None:
+            self._refresh_open_review_scope(record, "render")
+        self.session.commit()
+        return invocation, asset, report
 
     def submit_avatar_task(
         self,
@@ -11176,10 +11513,12 @@ class DatabaseStore:
         invocation: ToolInvocation,
         asset: Asset,
         message: str,
+        *,
+        operation: str | None = None,
     ) -> None:
         self._record_tool_invocation_usage(
             invocation,
-            operation=_usage_operation_for_asset(asset.asset_type),
+            operation=operation or _usage_operation_for_asset(asset.asset_type),
             asset=asset,
         )
         self.events.append_event(

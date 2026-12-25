@@ -166,6 +166,12 @@ ingest → analysis → clip_selection → edit → export 骨架，但目标与
 `canvas_renderer_kit` 已能做 HTML/Canvas 渲染，可以作为动效模板的起点；角色一致性则
 依赖外部图生视频模型与一套角色设定契约。先做完 P1–P7，再评估投入。
 
+**落地记录（2026-12-25）**：`animation` 已按上述约束收口（见 §5 进度表 P8 行与
+`docs/pipeline-strategies/animation.md`）。动效没有走 `canvas_renderer_kit`，而是落了
+独立的 `packages/motion_kit`——本地确定性渲染器直接逐帧绘制并交给 FFmpeg 编码，零
+模型、零网络、同稿同字节。`character_animation` 未开工，且不承诺在本条线内：它需要
+外部图生视频模型与一套角色设定契约，投入与定位都要另行评估。
+
 ## 3. 明确不做
 
 | 项 | 理由 |
@@ -195,4 +201,4 @@ ingest → analysis → clip_selection → edit → export 骨架，但目标与
 | P5 增强类工具 | **完成**（2026-11-25）：`ffmpeg_color_grade`（`color_grading`）/ `ffmpeg_loudness_normalize`（`audio_processing`）/ `ffmpeg_picture_in_picture`（`video_composition`）三个工具条目，目录 26 → 29；三个操作进 `edit-tools` 端点，producer 按操作映射；预检对 cinematic / talking_head / podcast_repurpose 显示新能力 `available`；顺手修复 `_parse_filter_names` 在 ffmpeg 9 下全失效的既有缺陷；门禁 +1 工具数钉值（421/425）；不新增表 / 迁移 / 端点 / 错误码 |
 | P6 素材检索 + 纪录片蒙太奇 | **完成（本地部分，2026-12-09）**：`packages/footage_kit`（manifest + 关键词/标签字面匹配，打分公开、排序确定）+ `local_footage_library`（新能力 `asset_search`，目录 29 → 30）+ `POST /api/runs/{run_id}/footage-search`（导入 `footage_clip` 资产、带 license/attribution、重复检索复用、落 `footage_search_report`）+ `edit-tools` 新增 `montage`（`segments` 显式窗口，逐段 trim 后归一化 concat，产物 `rendered_video`）+ 产线 `documentary_montage`（7 阶段 / 2 关口，目录 10 → 11，不声明 tts/avatar_video）；许可字段强制、CC-BY 必须署名；门禁新增第 29 节（6 项，钉值 421→427 / 425→431）。**未接**：P6 第二步的可选远端免费素材源（需 key，缺 key 时降级）——本地库已能零 key 出片，远端源留作增量 |
 | P7 网络研究 + 参考视频 | **完成**（2026-12-14）：`research_brief`——`packages/research_kit`（`TAVILY_API_KEY` 可选；无 key 时 `research_status: disabled`，不编造事实）+ `tavily_web_research`（新能力 `web_research`，目录 30 → 31）+ `animated_explainer` 的 `research` 人工关口（9 → 10 阶段，计划阶段把它列为必需输入）+ `research_brief.v1`（`ok` 必须有绝对 http(s) 来源，其余状态不许带来源），门禁第 30 节。第二步 `reference_video_brief`——`packages/reference_kit`（复用 media analysis 的 probe / 切点 / 音频能量，不调模型）+ `cinematic` 的 `reference` 人工关口（8 → 9 阶段，选镜头把它列为必需输入）+ `reference_video_brief.v1`（四态互校、分段铺满时长、各段镜头数与总数一致、`allow_placeholder=False`），门禁第 31 节（7 项，钉值 433→440 / 437→444）。无表 / 无迁移 / 无端点 / 无错误码 / 无新环境变量 |
-| P8 动效与角色一致性 | 待开始 |
+| P8 动效与角色一致性 | **部分完成（2026-12-25）：动效线 `animation` 已收口**——`packages/motion_kit`（`motion_script.v1`，11 模板 / 4 转场 / 4 调色板 / 中文断行与 fit、规则化编排器、确定性本地 FFmpeg 渲染器）+ `local_motion_renderer`（新能力 `motion_graphics`，目录 31 → 32）+ `POST /api/runs/{run_id}/motion-render`（OpenAPI 126→127 / 158→159）+ `animation` 5 阶段 3 关口（目录 11 → 12，`motion_graphics` 与 `storage` 必需、付费能力全可选，零 key 出片）+ `motion_render_report.v1`（`allow_placeholder=False`，帧数按归属实测）+ 审核内核补「声明的阶段输出必须存在才能批准」（`stage_outputs_missing`）与渲染后刷新待审快照；无表 / 无迁移 / 无新权限键 / 无新增公开错误码；门禁第 32 节（15 项，钉值 440→455 / 444→459）。**未做**：`character_animation`（同一角色跨镜头）仍待评估——依赖外部图生视频模型与角色设定契约，不在本条线承诺范围内 |

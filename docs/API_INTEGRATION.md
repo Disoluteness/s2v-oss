@@ -156,10 +156,10 @@ curl -s "$BASE/api/me" -H "Authorization: Bearer $API_KEY"
 
 | 端点 | 给你什么 |
 |---|---|
-| `GET /api/pipelines` | 流水线目录（7 条：`avatar_spokesperson`、`spokesperson_ad`、`animated_explainer`、`hybrid_story`、`localization_dub`、`screen_demo`、`source_clip_factory`），含 `status`（`production`/`beta`/`draft`） |
-| `GET /api/tools`、`/api/tools/{tool_key}`、`/api/tools/capabilities`、`/api/tools/providers` | 工具目录（31 个）与能力→provider 的映射 |
+| `GET /api/pipelines` | 流水线目录（12 条：`avatar_spokesperson`、`spokesperson_ad`、`animated_explainer`、`hybrid_story`、`localization_dub`、`screen_demo`、`source_clip_factory`、`talking_head`、`podcast_repurpose`、`cinematic`、`documentary_montage`、`animation`），含 `status`（`production`/`beta`/`draft`） |
+| `GET /api/tools`、`/api/tools/{tool_key}`、`/api/tools/capabilities`、`/api/tools/providers` | 工具目录（32 个）与能力→provider 的映射 |
 | `GET /api/render-profiles`、`/api/render-profiles/{profile_key}` | 渲染档位 |
-| `GET /api/error-codes` | **28 个错误码**及 `status_code`/`category`/`retryable`/`description` |
+| `GET /api/error-codes` | **29 个错误码**及 `status_code`/`category`/`retryable`/`description` |
 | `GET /api/webhook-events` | **6 个事件**的定义与内部来源 |
 | `GET /api/run-state-transitions` | run 状态机元数据 |
 | `GET /api/permissions` | 权限矩阵（23 键 × 角色） |

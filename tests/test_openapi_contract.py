@@ -112,8 +112,9 @@ def test_the_documented_operation_set_is_pinned():
     # 148 -> 152 operations). V1.1 added the three /api/auth operations and the
     # user password endpoint (120 -> 124 paths, 152 -> 156 operations).
     # P2 added the run decision log (124 -> 125 paths, 156 -> 157 operations).
-    assert len(spec["paths"]) == 126
-    assert len(operations) == 158
+    # P8 added the local motion render (126 -> 127 paths, 158 -> 159 operations).
+    assert len(spec["paths"]) == 127
+    assert len(operations) == 159
     assert CRITICAL_OPERATIONS <= operations
 
 

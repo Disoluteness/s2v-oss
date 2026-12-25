@@ -1820,6 +1820,29 @@ class ComposeVideoRequest(BaseModel):
     asset_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class MotionRenderRequest(BaseModel):
+    """Render a ``motion_script`` artifact to a video with the local renderer.
+
+    The script pins the canvas (width, height, fps) and the duration; the
+    request only adds what the script deliberately does not carry: where the
+    optional narration/music audio comes from and how the encode is tuned. A
+    request cannot override the canvas or stretch the timeline — that would make
+    the rendered report disagree with the artifact the reviewer approved.
+    """
+
+    stage_run_id: str | None = None
+    motion_script_artifact_id: str = Field(min_length=1, max_length=64)
+    narration_audio_asset_id: str | None = Field(default=None, max_length=64)
+    music_asset_id: str | None = Field(default=None, max_length=64)
+    bgm_volume: float = Field(default=0.18, ge=0.0, le=1.0)
+    filename: str = Field(default="motion.mp4", min_length=1, max_length=255)
+    crf: int | None = Field(default=None, ge=0, le=51)
+    preset: str | None = Field(default=None, max_length=32)
+    grain: bool = False
+    timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
+    asset_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class CompositionGraphBuildRequest(BaseModel):
     stage_run_id: str | None = None
     primary_video_asset_id: str | None = None

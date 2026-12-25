@@ -3035,6 +3035,28 @@ class ReviewRepository:
         self.session.refresh(record)
         return review_request_from_record(record)
 
+    def refresh_request_artifact_scope(
+        self,
+        review_request_id: str,
+        *,
+        artifact_scope: list[dict],
+    ) -> ReviewRequest | None:
+        """Bring an open request's snapshot up to the artifacts now present.
+
+        This is for the one case the kernel cannot avoid: a gate whose artifact
+        is produced *by an explicit tool call after the gate opened* (the motion
+        renderer's report). Only an open request is touched — a request that was
+        already decided or superseded keeps the snapshot it was judged on, so
+        nothing is ever approved under a scope it was not shown.
+        """
+        record = self.get_request_record(review_request_id)
+        if record is None or record.status != ReviewRequestStatus.OPEN.value:
+            return None
+        record.artifact_scope = list(artifact_scope)
+        self.session.flush()
+        self.session.refresh(record)
+        return review_request_from_record(record)
+
     def supersede_requests_for_stage_run(
         self,
         *,

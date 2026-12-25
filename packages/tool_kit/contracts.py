@@ -187,6 +187,7 @@ def _default_operations_for_capability(capability: str) -> dict[str, bool]:
         "image_generation",
         "interaction_highlight",
         "media_analysis",
+        "motion_graphics",
         "music_generation",
         "screen_capture",
         "speech_to_text",

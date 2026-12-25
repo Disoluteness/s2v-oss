@@ -10,6 +10,73 @@
 
 ---
 
+## 1.0.8 — 2026-12-25
+
+**动效自己画：脚本只说是哪个模板和哪些字，画面归引擎，渲染逐字节可复算。**
+
+`animation` 是一条新的 beta 产线：交一段稿子，过一个故事板关口，本机把每一帧画出来
+再编码成 MP4。全程不调模型、不要 API key、不要网络。渲染报告由渲染调用自己写——
+没渲染的片子不能过 `render` 关口。
+
+### 新增能力：本地动效（11 → 12 条流水线，31 → 32 个工具）
+
+| 件 | 做什么 |
+| --- | --- |
+| `packages/motion_kit` | 声明式脚本 `motion_script.v1` + 确定性本地渲染器（Pillow 绘制 + FFmpeg 编码） |
+| `animation` 产线 | `intake` → `script` → `motion_script` → `render` → `publish`，三道人工关口 |
+| `local_motion_renderer` | 能力类 `motion_graphics`，本地确定性运行时，成本 0 |
+| `POST /api/runs/{run_id}/motion-render` | 渲染脚本为 `rendered_video`，落 `motion_render_report.v1` |
+| `motion_render_report.v1` | 逐场景帧数、转场位置、编码参数、音轨事实；`allow_placeholder=False` |
+
+### 脚本不是样式表
+
+一份 `motion_script` 只写：画布（偶数宽高、fps、时长）、调色板、以及若干场景——
+每个场景点名一个模板并带上它要画的字与数。边距、缓动、字号阶、颜色角色由引擎决定，
+所以审核者批的是**版式与文字**，不是一堆像素坐标；脚本里多写一个未知字段会直接校验
+失败，而不是被静默忽略成默认值。
+
+11 个模板：`title` / `statement` / `stat` / `bars` / `list` / `compare` / `quote` /
+`steps` / `chapter` / `image` / `outro`；4 种转场：`cut` / `dissolve` / `dip` /
+`wipe`；4 套调色板：`midnight` / `paper` / `cobalt` / `ember`（构建期校验对比度：
+正文 AAA，次要文字与强调色 AA）。
+
+场景必须**铺满**时长：首段从 0 开始、末段等于总时长、相邻首尾相接、每段至少 1.0 秒。
+时间线上留个洞，就是没人要求的一帧静止画面。
+
+### 编排器：不编词，也不丢句
+
+`motion_script` 关口由规则化编排器产出：枚举句合成一张 `list` 卡；数字从原句读出
+变成 `stat`（`38%`、`平均交付周期缩短`）；标题与片尾不复述正文；放不进单卡的长稿
+合并进更长的 `statement` 卡，**绝不丢句**；原文里没有的词一个也不会出现。
+
+### 渲染报告测的是成片
+
+报告由渲染调用在编码成功后写出（阶段 runner 从不伪造它）：`output` 记录实际写出的
+资产（宽高、帧数、`h264` / `yuv420p`、字节数、校验和），`settings` 记录真正生效的
+编码参数，`timeline` 的场景边界与逐场景帧数**按帧归属实测**——各场景帧数之和必须
+等于总帧数，转场落点必须在片内。没给音频就如实写 `has_audio: false`。
+
+颗粒默认关：静态抖动烘进缓存背景层（防暗部渐变 banding，零码率成本），逐帧噪声
+改为 `grain=true` 可选——同一支 10 秒 1080×1920 成片由约 44 MB 降到约 1 MB。
+
+### `render` 关口：没有片子就不能批
+
+`render` 是一道人工关口，也是第一位「输出由独立调用产生」的关口。未调用渲染前，
+run 停在 `render` 且**没有** `motion_render_report`，关口带着
+`motion_render_report_missing` 风险提示开局。审核内核新增一条不变量：批准一个
+阶段前，该阶段声明的输出产物必须已经存在（否则 409 `stage_outputs_missing`）。
+渲染落库后，内核会刷新该待审请求的产物快照，审核者批准的就是他刚看到的报告。
+
+### 未变更项
+
+无新表、无迁移（37 张表，head `20261109_0023`）、无新权限键（`run:write` +
+run 作用域）、无新增对外错误码（`stage_outputs_missing` 属于审核关口错误码，
+不扩充公开 `ErrorCode` 目录）。`motion_script.v1` 与 `motion_render_report.v1`
+注册进产物 Schema Registry。门禁新增第 32 节（15 项），总项数 440 → 455 /
+444 → 459；测试 950 → 989 passed。
+
+---
+
 ## 1.0.7 — 2026-12-14
 
 **参考片先量再说：节奏是量出来的，测不到就说测不到。**

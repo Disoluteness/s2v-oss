@@ -391,8 +391,11 @@ def test_policy_and_open_endpoints_partition_every_route():
     # P6 added one: POST /api/runs/{run_id}/footage-search imports clips into the
     # run's assets, so it rides ``asset:write`` at run scope. It is gated, not
     # open: a searched shot becomes a deliverable input.
-    assert len(registered) == 158
-    assert len(gated) == 139
+    # P8 added one: POST /api/runs/{run_id}/motion-render encodes the motion
+    # script into a video asset, so it rides ``run:write`` at run scope — same
+    # key as compose, same reason: it writes into a run the caller may edit.
+    assert len(registered) == 159
+    assert len(gated) == 140
     assert len(open_paths) == 19
 
 

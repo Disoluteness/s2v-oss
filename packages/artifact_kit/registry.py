@@ -14,6 +14,11 @@ from pydantic import (
     model_validator,
 )
 
+from packages.motion_kit.models import (
+    MotionRenderReportPayload,
+    MotionScriptPayload,
+)
+
 
 class ArtifactPayloadModel(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -869,6 +874,25 @@ def _default_schemas() -> list[ArtifactSchemaDefinition]:
             # And here: "the reference has no rhythm" and "nobody measured the
             # reference" are different answers, and only a real brief can tell
             # them apart. A placeholder says neither.
+            allow_placeholder=False,
+        ),
+        ArtifactSchemaDefinition(
+            "motion_script",
+            "1.0",
+            "motion_script.v1",
+            MotionScriptPayload,
+            # A motion script is what the renderer draws; a placeholder scene
+            # list would render as an empty film that still reports "rendered".
+            allow_placeholder=False,
+        ),
+        ArtifactSchemaDefinition(
+            "motion_render_report",
+            "1.0",
+            "motion_render_report.v1",
+            MotionRenderReportPayload,
+            # Same rule as pre_render_check: the report is the renderer's own
+            # statement that N frames were encoded. A placeholder is a claim
+            # that a video exists when none does.
             allow_placeholder=False,
         ),
     ]

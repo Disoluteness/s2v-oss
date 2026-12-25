@@ -1,0 +1,357 @@
+{
+  "dsl_version": "1.0",
+  "pipeline_key": "animation",
+  "display_name": "Motion Graphics",
+  "description": "Build a kinetic-typography film from the words themselves: approve a spoken script, approve a storyboard where every scene names one template and carries only its words or numbers, render it frame by frame locally, then watch the film at the gate that confirms it. No model, no API key and no network are required to produce the video, and the layout is the engine's, not the script's — so what a reviewer approved is what gets encoded.",
+  "version": "0.1.0",
+  "category": "animation",
+  "status": "beta",
+  "default_language": "zh-CN",
+  "entrypoint_stage_key": "intake",
+  "supported_platforms": [
+    "douyin",
+    "xiaohongshu",
+    "bilibili",
+    "wechat_channels",
+    "youtube",
+    "generic"
+  ],
+  "supported_aspect_ratios": [
+    "9:16",
+    "16:9",
+    "1:1",
+    "4:5",
+    "3:4"
+  ],
+  "required_capabilities": [
+    "motion_graphics",
+    "storage"
+  ],
+  "optional_capabilities": [
+    "llm_generation",
+    "tts",
+    "subtitle_generation",
+    "music_generation",
+    "image_generation"
+  ],
+  "artifact_contracts": {
+    "intake_brief": {
+      "schema_key": "intake_brief.v1",
+      "description": "Language, canvas aspect ratio, target duration and the words the film is built from."
+    },
+    "spoken_script": {
+      "schema_key": "spoken_script.v1",
+      "description": "Approved narration segments with durations; every string in the film is cut from here."
+    },
+    "motion_script": {
+      "schema_key": "motion_script.v1",
+      "description": "The storyboard: a pinned canvas, a palette, and scenes that tile the runtime. Each scene names one template and carries only the words or numbers that template draws."
+    },
+    "motion_render_report": {
+      "schema_key": "motion_render_report.v1",
+      "description": "What the renderer actually encoded: the output asset, encode settings, audio tracks, and the frame-measured timeline with per-scene frame counts."
+    },
+    "publish_package": {
+      "schema_key": "publish_package.v1",
+      "description": "Downloadable film with access metadata and the storyboard it was rendered from."
+    }
+  },
+  "metadata": {
+    "clean_room": true,
+    "roadmap_version": "P8",
+    "product_surface": "script_to_video_service",
+    "strategy_document": "docs/pipeline-strategies/animation.md",
+    "supported_use_cases": [
+      "kinetic_typography",
+      "stat_and_number_explainer",
+      "process_and_steps",
+      "quote_card",
+      "chapter_card"
+    ],
+    "render_maturity": "local_deterministic_renderer",
+    "motion_renderer": "local_motion_renderer",
+    "style_policy": "The motion script is not a stylesheet: margins, easing, colour roles and the type scale belong to the engine. A reviewer changes words, templates or order, never pixel coordinates.",
+    "render_gate_policy": "The render stage does not invent a report. The film is produced by the motion-render call, and the gate at that stage waits for the report before a reviewer approves the cut; with no report the stage opens with a risk flag saying so.",
+    "migration_policy": "Beta line. The renderer is local and deterministic, so the same storyboard renders to the same file. Grading, character animation and lip-sync are not part of this line and are not claimed by it."
+  },
+  "stages": [
+    {
+      "stage_key": "intake",
+      "display_name": "Animation Intake",
+      "description": "Normalize the aspect ratio, the target duration and the words the film is built from. A motion-graphics film has no footage to source, so this brief is the whole raw material.",
+      "order": 1,
+      "depends_on_stage_keys": [],
+      "input_artifacts": [],
+      "output_artifacts": [
+        {
+          "artifact_type": "intake_brief",
+          "schema_key": "intake_brief.v1"
+        }
+      ],
+      "tool_requirements": [],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Brief states the language, aspect ratio, target duration and raw script."
+      ],
+      "required_input_artifacts": [],
+      "output_artifact_types": [
+        "intake_brief"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [],
+      "requires_human_review": false,
+      "timeout_seconds": 120
+    },
+    {
+      "stage_key": "script",
+      "display_name": "Spoken Script",
+      "description": "Turn the brief into narration segments. This gate decides the words: everything drawn later is cut from the segments approved here, so a change made after this point changes the picture, not the other way round. Runs on a deterministic planner when no language model is configured.",
+      "order": 2,
+      "depends_on_stage_keys": [
+        "intake"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "intake_brief",
+          "schema_key": "intake_brief.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "spoken_script",
+          "schema_key": "spoken_script.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "llm_generation",
+          "required": false,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "story structure",
+          "hook",
+          "duration fit",
+          "brand/product accuracy",
+          "audience fit"
+        ],
+        "success_criteria": [
+          "Segments read as one argument and their durations add up to the target runtime."
+        ]
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Spoken script carries timed segments covering the target duration."
+      ],
+      "required_input_artifacts": [
+        "intake_brief"
+      ],
+      "output_artifact_types": [
+        "spoken_script"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [
+        "llm_generation"
+      ],
+      "requires_human_review": true,
+      "timeout_seconds": 300
+    },
+    {
+      "stage_key": "motion_script",
+      "display_name": "Storyboard Gate",
+      "description": "Compose the storyboard from the approved words: one template per idea, numbers pulled from the sentence that states them, and scenes that tile the runtime exactly. Nothing here rewrites copy — the gate judges the arrangement, because every string is drawn from the script approved one stage earlier.",
+      "order": 3,
+      "depends_on_stage_keys": [
+        "script"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "intake_brief",
+          "schema_key": "intake_brief.v1"
+        },
+        {
+          "artifact_type": "spoken_script",
+          "schema_key": "spoken_script.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "motion_script",
+          "schema_key": "motion_script.v1"
+        }
+      ],
+      "tool_requirements": [],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "template suits the idea",
+          "scene order reads as one argument",
+          "numbers match the spoken script",
+          "text fits its scene",
+          "pacing holds the runtime"
+        ],
+        "success_criteria": [
+          "Every scene tiles the runtime, each names one template, and the emphasis lands on the word that carries the point."
+        ]
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "Motion script validates as motion_script.v1 and tiles the target duration."
+      ],
+      "required_input_artifacts": [
+        "intake_brief",
+        "spoken_script"
+      ],
+      "output_artifact_types": [
+        "motion_script"
+      ],
+      "required_capabilities": [],
+      "optional_capabilities": [],
+      "requires_human_review": true,
+      "timeout_seconds": 300
+    },
+    {
+      "stage_key": "render",
+      "display_name": "Render and Final Cut",
+      "description": "The storyboard becomes a film here: the local renderer draws every frame and encodes H.264, and reports the timeline it actually encoded. The stage never writes that report itself — the gate waits for it, opens with a risk flag when the film has not been rendered yet, and is where a reviewer watches the cut for legibility, transition restraint, timing against the report, contrast and audio balance.",
+      "order": 4,
+      "depends_on_stage_keys": [
+        "motion_script"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "motion_script",
+          "schema_key": "motion_script.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "motion_render_report",
+          "schema_key": "motion_render_report.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "motion_graphics",
+          "required": true,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": true,
+        "gate_type": "human_review",
+        "required_before_next_stage": true,
+        "review_focus": [
+          "legibility at phone size",
+          "transitions do not distract",
+          "timing matches the render report",
+          "colour contrast holds",
+          "audio sits under the type"
+        ],
+        "success_criteria": [
+          "A rendered_video asset exists, the report's scene frame counts add up to the output frame count, and the cut is approved — or the scenes to change are named so the storyboard can be reopened."
+        ]
+      },
+      "dispatch_policy": {
+        "mode": "agent_runner",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage"
+      },
+      "success_criteria": [
+        "The render report is present and the cut is approved by a reviewer."
+      ],
+      "required_input_artifacts": [
+        "motion_script"
+      ],
+      "output_artifact_types": [
+        "motion_render_report"
+      ],
+      "required_capabilities": [
+        "motion_graphics"
+      ],
+      "optional_capabilities": [],
+      "requires_human_review": true,
+      "timeout_seconds": 86400
+    },
+    {
+      "stage_key": "publish",
+      "display_name": "Package Animation",
+      "description": "Create the package: the rendered film, an access link, and the storyboard artifact it was rendered from so the file can be reproduced from storage alone.",
+      "order": 5,
+      "depends_on_stage_keys": [
+        "render"
+      ],
+      "input_artifacts": [
+        {
+          "artifact_type": "motion_render_report",
+          "schema_key": "motion_render_report.v1"
+        }
+      ],
+      "output_artifacts": [
+        {
+          "artifact_type": "publish_package",
+          "schema_key": "publish_package.v1"
+        }
+      ],
+      "tool_requirements": [
+        {
+          "capability": "storage",
+          "required": true,
+          "selector_policy": "best_available",
+          "dispatch_policy": "planned"
+        }
+      ],
+      "review_policy": {
+        "required": false,
+        "gate_type": "none",
+        "required_before_next_stage": false
+      },
+      "dispatch_policy": {
+        "mode": "stage_manifest",
+        "auto_dispatch_required_tools": false,
+        "idempotency_scope": "run_stage_tool"
+      },
+      "success_criteria": [
+        "Publish package carries the rendered film, its access link, and the motion script artifact id."
+      ],
+      "required_input_artifacts": [
+        "motion_render_report"
+      ],
+      "output_artifact_types": [
+        "publish_package"
+      ],
+      "required_capabilities": [
+        "storage"
+      ],
+      "optional_capabilities": [],
+      "requires_human_review": false,
+      "timeout_seconds": 600
+    }
+  ]
+}

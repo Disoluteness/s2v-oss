@@ -168,7 +168,7 @@ def test_pipeline_catalogue_meets_the_release_bar() -> None:
     way there.
     """
     pipelines = PipelineLoader().list_pipelines()
-    assert len(pipelines) == 11
+    assert len(pipelines) == 12
 
     keys = [pipeline.pipeline_key for pipeline in pipelines]
     assert len(set(keys)) == len(keys)

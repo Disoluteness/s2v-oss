@@ -22,7 +22,7 @@
 ## 核心特性
 
 **流水线与产物**
-- 11 条流水线：正式版 `avatar_spokesperson`（数字人口播，品牌广告 / 知识口播 / 商品种草），兼容键 `spokesperson_ad`（draft），以及 9 条 beta：`animated_explainer`、`source_clip_factory`、`screen_demo`、`hybrid_story`、`localization_dub`，素材剪辑三条 —— `talking_head`（真人出镜素材）、`podcast_repurpose`（长音频）、`cinematic`（情绪剪辑 / 预告），和 `documentary_montage`（本地素材库检索 → 蒙太奇成片，零 key）
+- 12 条流水线：正式版 `avatar_spokesperson`（数字人口播，品牌广告 / 知识口播 / 商品种草），兼容键 `spokesperson_ad`（draft），以及 10 条 beta：`animated_explainer`、`source_clip_factory`、`screen_demo`、`hybrid_story`、`localization_dub`、`animation`（本地动效排版，零 key 逐帧渲染成片），素材剪辑四条 —— `talking_head`（真人出镜素材）、`podcast_repurpose`（长音频）、`cinematic`（情绪剪辑 / 预告），和 `documentary_montage`（本地素材库检索 → 蒙太奇成片，零 key）
 - Pipeline DSL v1：流水线定义随 run 落快照，事后改文件不影响历史 run
 - 产物 Schema Registry：`production_plan`、`spoken_script`、`shot_list`、`preflight_report`、`execution_plan`、`composition_graph` 等产物写入前校验，携带 `producer` / `lineage` / `derived_from` 血缘
 - Run 状态机：`pause` / `resume` / `cancel` / `rerun_stage` / `rerun_artifact` / `skip_optional_stage`，重跑允许从 `completed` 发起，下游已通过的关口按轮次重开
@@ -314,7 +314,7 @@ curl -X POST localhost:18080/api/deployment/maintenance \
 测试：
 
 ```bash
-pytest                 # 812 项
+pytest                 # 989 项
 make lint              # ruff
 ```
 
@@ -325,8 +325,8 @@ apps/api/         FastAPI 应用（路由、中间件、领域逻辑）
 apps/worker/      后台作业 Worker（队列消费、provider 轮询、FFmpeg）
 apps/web/         内置 Web 工作台（无前端构建步骤的 FastAPI 页面）
 packages/         provider 适配器、权限、工具契约等领域包
-pipelines/        流水线 DSL 定义（11 条）
-tool_catalog/     运行时工具目录（31 个工具）
+pipelines/        流水线 DSL 定义（12 条）
+tool_catalog/     运行时工具目录（32 个工具）
 sdk/python/       Python SDK（零依赖）+ s2v CLI
 sdk/typescript/   TypeScript SDK
 examples/         curl / Python / TypeScript 端到端示例
@@ -334,7 +334,7 @@ skills/           s2v-pipeline：给 Claude Code / Codex 等 AI 工具用的流�
 scripts/          backup.sh / restore.sh / deployment_preflight.py / verify_review_loop.py
 infra/            Dockerfile、生产 compose、K8s manifests
 docs/             架构决策、API 稳定性契约、部署 runbook、版本计划
-tests/            812 项 pytest
+tests/            989 项 pytest
 ```
 
 ## 文档索引
@@ -362,12 +362,12 @@ tests/            812 项 pytest
 
 ## 版本与许可
 
-发布版本 **1.0.7**（2026-12-14），服务端 API 版本 **1.1.0**（兼容策略见 `docs/API_STABILITY.md`）。
-本版内容：**参考视频简报**——`cinematic` 在分析之后、选镜头之前量一支参考片的结构与节奏
-（镜头数、切点速率、按音频停顿分段），量不到就如实标 `reference_status: unavailable`，
-不编造节奏；`cinematic` 因此从 8 阶段变 9 阶段。上一版（1.0.6）是解释器产线的
-**研究阶段**——配了搜索密钥时写入带日期与链接的来源，没配时如实标注
-`research_status: disabled` 并列出要人工回答的问题，绝不编造事实。
+发布版本 **1.0.8**（2026-12-25），服务端 API 版本 **1.1.0**（兼容策略见 `docs/API_STABILITY.md`）。
+本版内容：**本地动效产线 `animation`**——脚本只点名模板与文字，版式、缓动、字号与配色归
+引擎；本机逐帧绘制并经 FFmpeg 编码 H.264，无模型、无 key、无网络，同稿同字节。
+`render` 是一道人工关口：报告只由渲染调用写出，没渲染的片子批不过去（409
+`stage_outputs_missing`）。上一版（1.0.7）是 `cinematic` 的**参考视频简报**——在选镜头
+之前量出参考片的结构与节奏，量不到就如实标 `reference_status: unavailable`。
 各版本的变更内容、升级步骤与已知限制见 [`docs/VERSIONS.md`](docs/VERSIONS.md)。
 
 数据库 37 张表，迁移 head `20261109_0023`。

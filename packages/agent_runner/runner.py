@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from packages.agent_runner.models import AgentInput, AgentOutput
 from packages.agent_runner.planner import SpokespersonAdPlanner
+from packages.motion_kit.builder import build_motion_script
 from packages.reference_kit import ReferenceVideoAnalyzer
 from packages.research_kit import WebResearcher
 
@@ -56,7 +58,11 @@ class RuleBasedAgentRunner:
     which answers "disabled" rather than inventing sources when no search key
     is configured. The reference stage measures the run's reference video
     through the injected ``reference_source`` and records "not measured"
-    instead of a rhythm when there is nothing to measure.
+    instead of a rhythm when there is nothing to measure. The motion-script
+    stage composes a ``motion_script`` from the approved words and changes
+    none of them: it chooses templates and timing, not copy. The render stage
+    writes no artifact at all — the film is produced by the motion-render call,
+    and the gate waits for its report.
     """
 
     def __init__(
@@ -78,6 +84,10 @@ class RuleBasedAgentRunner:
             return self._intake(payload)
         if stage_key == "reference":
             return self._reference(payload)
+        if stage_key == "motion_script":
+            return self._motion_script(payload)
+        if stage_key == "render":
+            return self._render_gate(payload)
         if stage_key == "research":
             return self._research(payload)
         if stage_key == "plan":
@@ -164,6 +174,77 @@ class RuleBasedAgentRunner:
             risk_flags=_reference_risk_flags(brief),
         )
 
+    def _motion_script(self, payload: AgentInput) -> AgentOutput:
+        """Compose a motion script from the approved words, changing none of them.
+
+        The composer is rule-based on purpose: template choice, emphasis and
+        timing are decisions a reviewer can predict and a test can pin. What the
+        gate is asked to judge is therefore the *arrangement* — does each idea
+        get the template it reads best in, does the pacing hold — never whether
+        the copy matches the approved script, because it is drawn from it.
+        """
+
+        intake = payload.current_artifacts.get("intake_brief") or {}
+        spoken = payload.current_artifacts.get("spoken_script")
+        if not isinstance(spoken, dict) or not spoken.get("segments"):
+            spoken = None
+        script = build_motion_script(intake=intake, spoken_script=spoken)
+        segment_count = len(spoken.get("segments") or []) if spoken else 0
+        review_required = bool(payload.stage_definition.get("requires_human_review"))
+        return AgentOutput(
+            next_action="request_review" if review_required else "write_artifact",
+            artifact_type="motion_script",
+            artifact_payload=script,
+            review_required=review_required,
+            summary=_motion_script_summary(script),
+            risk_flags=_motion_script_risk_flags(
+                script,
+                from_spoken_script=spoken is not None,
+                segment_count=segment_count,
+            ),
+        )
+
+    def _render_gate(self, payload: AgentInput) -> AgentOutput:
+        """Hold the render gate open — without writing a render report.
+
+        The film is produced by the motion-render call; a report written here
+        would claim frames were encoded when none were, and
+        ``motion_render_report.v1`` refuses even a placeholder for that reason.
+        So this stage writes nothing: it either says the film is not rendered
+        yet (a risk flag, not an approval) or it hands the encoded timeline to a
+        reviewer who can actually watch the cut.
+        """
+
+        report = payload.current_artifacts.get("motion_render_report")
+        review_required = bool(payload.stage_definition.get("requires_human_review"))
+        if not isinstance(report, dict) or report.get("status") != "rendered":
+            return AgentOutput(
+                next_action="call_tools",
+                artifact_type=None,
+                artifact_payload=None,
+                review_required=review_required,
+                summary=(
+                    "The storyboard is approved but not rendered yet: call "
+                    f"POST /api/runs/{payload.run_id}/motion-render with the motion_script "
+                    "artifact, then review the cut."
+                ),
+                risk_flags=["motion_render_report_missing"],
+            )
+        output = report.get("output") or {}
+        timeline = report.get("timeline") or {}
+        return AgentOutput(
+            next_action="request_review" if review_required else "write_artifact",
+            artifact_type=None,
+            artifact_payload=None,
+            review_required=review_required,
+            summary=(
+                f"Rendered {output.get('frame_count')} frame(s) over "
+                f"{output.get('duration_seconds')}s: {timeline.get('scene_count')} scene(s), "
+                f"{len(timeline.get('transitions') or [])} transition(s). Review the cut."
+            ),
+            risk_flags=[],
+        )
+
     def _research(self, payload: AgentInput) -> AgentOutput:
         """Collect linked sources, or record that research did not happen.
 
@@ -207,6 +288,40 @@ class RuleBasedAgentRunner:
             summary=result.summary,
             risk_flags=result.risk_flags,
         )
+
+
+def _motion_script_summary(script: dict) -> str:
+    scenes = script.get("scenes") or []
+    templates = Counter(str(scene.get("template") or "") for scene in scenes)
+    breakdown = ", ".join(f"{count}×{name}" for name, count in templates.most_common())
+    return (
+        f"Composed {len(scenes)} scene(s) over {script.get('duration_seconds')}s at "
+        f"{script.get('width')}x{script.get('height')} ({breakdown})."
+    )
+
+
+def _motion_script_risk_flags(
+    script: dict,
+    *,
+    from_spoken_script: bool,
+    segment_count: int,
+) -> list[str]:
+    """Say when the storyboard does not stand on approved ground.
+
+    Two ways it can fail to: it was composed from the brief because no spoken
+    script had been approved, or the runtime fits only one content card while
+    the script carries several ideas — a film that will feel like one long
+    title. Neither blocks the gate; both are things a reviewer would otherwise
+    have to discover by comparing two artifacts by hand.
+    """
+
+    flags: list[str] = []
+    if not from_spoken_script:
+        flags.append("motion_script_built_from_brief")
+    body_scenes = max(0, len(script.get("scenes") or []) - 2)
+    if segment_count > 1 and body_scenes <= 1:
+        flags.append("motion_script_condensed")
+    return flags
 
 
 def _questions_from(topic: str) -> list[str]:

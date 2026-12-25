@@ -746,6 +746,51 @@
         "notes": ["Results depend on the search index at fetch time; the brief records fetched_at so staleness is visible."]
       },
       "fallback_tool_keys": []
+    },
+    {
+      "tool_key": "local_motion_renderer",
+      "display_name": "Local Motion Renderer",
+      "description": "Renders a motion_script into an H.264 video frame by frame: Pillow draws each frame over a cached backdrop and streams raw frames into FFmpeg. No model, no API key, no network, and every frame is a pure function of the script and the frame index, so the same script renders to the same file.",
+      "capability": "motion_graphics",
+      "provider": "local",
+      "runtime_type": "local",
+      "required_binaries": ["ffmpeg", "ffprobe"],
+      "best_for": ["kinetic typography", "explainers with no footage", "data callouts and chapter cards", "zero-key animated shorts"],
+      "input_contract": {
+        "required": ["motion_script_artifact_id"],
+        "properties": {
+          "motion_script_artifact_id": "The motion_script artifact to render; canvas, fps and duration are pinned by the script, not by the request.",
+          "narration_audio_asset_id": "Optional run asset mixed under the film.",
+          "music_asset_id": "Optional run asset mixed under the film at bgm_volume.",
+          "bgm_volume": "0.0 to 1.0, applied to the music track only, default 0.18.",
+          "crf": "0 to 51, default 20.",
+          "preset": "FFmpeg x264 preset, default medium."
+        }
+      },
+      "output_contract": {
+        "asset_type": "rendered_video",
+        "artifact_type": "motion_render_report",
+        "schema_key": "motion_render_report.v1",
+        "mime_type": "video/mp4"
+      },
+      "resource_profile": {
+        "expected_latency_seconds": 40,
+        "network_required": false
+      },
+      "cost_model": {
+        "unit": "render",
+        "estimated_cost": 0,
+        "currency": "USD"
+      },
+      "quality_profile": {
+        "tier": "production_local",
+        "deterministic": true,
+        "notes": [
+          "Same script, font files and FFmpeg build produce the same bytes.",
+          "Layout, easing, palette and type scale belong to the engine; a script cannot pin pixel margins or easing curves."
+        ]
+      },
+      "fallback_tool_keys": []
     }
   ]
 }

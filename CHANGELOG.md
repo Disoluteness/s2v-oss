@@ -13,6 +13,66 @@
 从 `1.0.0` 起，稳定面的兼容规则由 `docs/API_STABILITY.md` 约束；本文件只记录
 「已经发生的变更」，不预测。
 
+## [1.0.8] - 2026-12-25
+
+### Added
+
+- **本地动效产线 `animation`**（P8 第一步；流水线 11 → 12，工具 31 → 32，OpenAPI 126 → 127 paths / 158 → 159 operations）：
+  - 新包 `packages/motion_kit`：声明式动效脚本 `motion_script.v1` + 确定性本地渲染器。
+    Pillow 逐帧绘制、FFmpeg 编码 H.264（yuv420p），**无模型、无 API key、无网络**；
+    同一脚本、同一字体、同一 FFmpeg 构建产出**逐字节相同**的文件。
+  - 脚本只描述「画什么字、用哪个模板、谁强调」：11 个模板（`title` / `statement` /
+    `stat` / `bars` / `list` / `compare` / `quote` / `steps` / `chapter` / `image` /
+    `outro`）、4 种转场（`cut` / `dissolve` / `dip` / `wipe`）、4 套调色板
+    （`midnight` / `paper` / `cobalt` / `ember`）。边距、缓动、字号阶、色比归引擎；
+    未知字段与试图钉像素的脚本一律校验失败，而不是被忽略。
+  - 场景**无缝平铺**运行时：必须 `1..n` 有序、首段从 0 开始、末段等于总时长、相邻首尾
+    相接、每段 ≥1.0 秒；画布必须为偶数（480–2160），fps 24–60。
+  - 词表闭合校验：`emphasis` 必须真的出现在 `text` 里且不重复；`stat.value` 必须能被
+    `decimals` 如实显示；柱状图标签唯一且高亮不越界；调色板按对比度构建期校验
+    （正文 AAA、次要文字与强调色 AA）。
+  - 中文排版：汉字逐字断行、拉丁词不拆；行首不放闭合标点、行尾不放开启标点；
+    `fit_text` 在角色字号范围内收字，并避免末行落单字。
+  - **规则化编排器**（`motion_script` 阶段）：从已批准的 `spoken_script` 组稿，
+    枚举句合成一张 `list`、数字从原句读出成 `stat`、标题/片尾不复述正文；
+    长稿放不进单卡时**合并进更长的 statement 卡，绝不丢句**，也不编造任何原文没有的词。
+  - **渲染报告 `motion_render_report.v1`**：只由渲染调用写出，记录实际编码出来的
+    画面与时间线——逐场景帧数之和等于总帧数、转场落点在片内、`has_audio` 与所给音频
+    自洽；`allow_placeholder=False`。报告的时间线按**帧归属**实测，不照抄脚本名义时间。
+  - 新工具 `local_motion_renderer`（能力类 `motion_graphics`，本地确定性运行时；
+    依赖 `ffmpeg` / `ffprobe`，成本 0）。
+  - 新端点 `POST /api/runs/{run_id}/motion-render`：按 `motion_script_artifact_id` 渲染，
+    可叠加 run 内的旁白 / 音乐资产（`bgm_volume`）并调 `crf` / `preset` / `grain`；
+    返回 `invocation` + `rendered_video` 资产 + `motion_render_report` 产物。
+    跨 run 的脚本 / 音频资产一律 400，不存在的 run 返回 404。
+  - `animation` 产线 5 阶段：`intake` → `script`（人工关口）→ `motion_script`
+    （人工关口）→ `render`（人工关口）→ `publish`；`motion_graphics` 与 `storage`
+    是必需能力，`llm_generation` / `tts` / `subtitle_generation` /
+    `music_generation` / `image_generation` 全部可选——没配任何 key 也能出片。
+  - `render` 关口**从不伪造报告**：阶段 runner 不写产物，未调用渲染前停留并给出
+    `motion_render_report_missing` 风险提示；渲染调用落库后自动刷新该关口的评审快照
+    （`stage.review.scope_refreshed`），审核者批的正是他刚看到的报告。
+  - 门禁新增第 32 节（15 项：工具与产线形状 / 免 key 能力划分 / 脚本与故事板关口 /
+    故事板由已批准台词编排 / 数字与枚举来自原句 / 关口不伪造报告 / 未渲染不可批 /
+    渲染三件套 / 报告与成片自洽 / 无音轨如实记录 / 完成态产物 / 两个负例）；
+    总项数 440 → 455 / 444 → 459。
+  - 无新表、无迁移（37 张表，head `20261109_0023`）、无新权限键（`run:write` +
+    run 作用域）、无新增对外错误码（`local_motion_renderer` 走 `motion_graphics`）。
+  - 新策略文档 `docs/pipeline-strategies/animation.md`。
+
+### Changed
+
+- **审核内核**：批准 / 带修改批准一个阶段前，校验该阶段**声明的输出产物**确实已经
+  存在（`stage_outputs_missing`，409）。此前阶段输出总由 runner 在开单前写入，这条
+  不变量是隐式的；动效线的 `render` 产物来自独立调用，若不校验，审核者可以在片子
+  还不存在时批准渲染关口并让 run 直接变成 `completed`。
+- 动效渲染的**颗粒默认关闭**：静态抖动烘进缓存背景层（防暗部渐变 banding，零码率
+  成本），逐帧噪声改为可选（`grain=true`）。同一支 10 秒 1080×1920 成片由约 44 MB
+  降到约 1 MB，渲染也更快。
+- `scripts/verify_review_loop.py`：pipeline 钉值 10 → 12（旧值在 1.0.7 前已滞后于
+  实有 11 条，一并修正）、工具钉值 31 → 32（新增本地动效渲染器）；`call()` 增加
+  `timeout` 参数（渲染调用用 300 秒）。
+
 ## [1.0.7] - 2026-12-14
 
 ### Added

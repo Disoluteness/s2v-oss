@@ -75,6 +75,7 @@ from apps.api.app.models import (
     ManifestActionResult,
     MediaAnalysisRequest,
     MediaAnalysisResult,
+    MotionRenderRequest,
     MusicGenerateRequest,
     MvpSampleRequest,
     MvpSampleResult,
@@ -1946,6 +1947,30 @@ def compose_video(
     except RunGateError as exc:
         # P3: a blocked composition is a 409 with the signals attached, not a
         # generic 400 — the board needs the evidence to render the confirm step.
+        raise _run_gate_http_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    invocation, asset, artifact = result
+    return {
+        "invocation": invocation.model_dump(),
+        "asset": asset.model_dump(),
+        "artifact": artifact.model_dump(),
+    }
+
+
+@router.post("/runs/{run_id}/motion-render")
+def render_motion(
+    run_id: str,
+    payload: MotionRenderRequest,
+    store: StoreDep,
+) -> dict:
+    try:
+        result = store.render_motion(run_id, payload)
+    except RunGateError as exc:
         raise _run_gate_http_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

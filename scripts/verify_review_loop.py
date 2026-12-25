@@ -115,6 +115,7 @@ def call(
     body: dict[str, Any] | None = None,
     *,
     headers: dict[str, str] | None = None,
+    timeout: float = 30,
 ) -> Any:
     data = None if body is None else json.dumps(body).encode("utf-8")
     sent_headers = dict(headers or {})
@@ -127,7 +128,7 @@ def call(
         headers=sent_headers,
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as exc:
@@ -3505,8 +3506,8 @@ def verify_release(base_url: str) -> None:
     pipelines = call(base_url, "GET", "/api/pipelines")
     keys = [entry.get("pipeline_key") for entry in pipelines]
     check(
-        "pipeline 目录恰好 10 条且 key 唯一",
-        len(pipelines) == 10 and len(set(keys)) == len(keys),
+        "pipeline 目录恰好 12 条且 key 唯一",
+        len(pipelines) == 12 and len(set(keys)) == len(keys),
         keys,
     )
     stable = [entry for entry in pipelines if entry.get("status") != "draft"]
@@ -3529,8 +3530,8 @@ def verify_release(base_url: str) -> None:
     tools = call(base_url, "GET", "/api/tools")
     tool_keys = [entry.get("tool_key") for entry in tools]
     check(
-        "工具目录恰好 31 个且 tool_key 唯一（P5 三件增强 + P6 本地素材库 + P7 研究检索在册）",
-        len(tools) == 31 and len(set(tool_keys)) == len(tool_keys),
+        "工具目录恰好 32 个且 tool_key 唯一（P5 三件增强 + P6 本地素材库 + P7 研究检索 + P8 本地动效渲染在册）",
+        len(tools) == 32 and len(set(tool_keys)) == len(tool_keys),
         len(tools),
     )
 
@@ -4272,6 +4273,286 @@ def verify_reference_stage(base_url: str) -> None:
     )
 
 
+def verify_motion_stage(base_url: str) -> None:
+    """P8: the motion line renders locally and never ships an unrendered cut.
+
+    The film is produced by a keyless local renderer, and the render stage is a
+    human gate whose report is written by that call — not by the stage runner.
+    The deployment checks therefore are: the capability is discoverable, the
+    storyboard is composed from the approved words, the gate refuses to be
+    approved before the film exists, and the render call leaves a report whose
+    frame counts match the asset it wrote.
+    """
+
+    section("32. 本地动效（P8）：能力在册 / 故事板由已批准台词编排 / 未渲染不可批 / 报告与成片自洽")
+
+    tools = call(base_url, "GET", "/api/tools")
+    motion_tool = next(
+        (tool for tool in tools if tool.get("tool_key") == "local_motion_renderer"),
+        None,
+    )
+    check(
+        "工具目录在册 local_motion_renderer（capability motion_graphics，本地确定性渲染）",
+        bool(motion_tool)
+        and motion_tool.get("capability") == "motion_graphics"
+        and motion_tool.get("provider") == "local",
+        {
+            "tool_key": (motion_tool or {}).get("tool_key"),
+            "capability": (motion_tool or {}).get("capability"),
+            "status": (motion_tool or {}).get("status"),
+        },
+    )
+
+    pipelines = call(base_url, "GET", "/api/pipelines")
+    animation = next(
+        (entry for entry in pipelines if entry.get("pipeline_key") == "animation"),
+        None,
+    )
+    stages = (animation or {}).get("stages") or []
+    stage_keys = [stage.get("stage_key") for stage in stages]
+    render_stage = next(
+        (stage for stage in stages if stage.get("stage_key") == "render"),
+        {},
+    )
+    check(
+        "animation 在册且 render 是 motion_graphics 人工关口（输出 motion_render_report）",
+        animation is not None
+        and stage_keys == ["intake", "script", "motion_script", "render", "publish"]
+        and render_stage.get("requires_human_review") is True
+        and render_stage.get("required_capabilities") == ["motion_graphics"]
+        and render_stage.get("output_artifact_types") == ["motion_render_report"],
+        {"stages": stage_keys, "required": render_stage.get("required_capabilities")},
+    )
+    check(
+        "animation 免 key：motion_graphics 是必需能力，付费能力全部可选",
+        animation is not None
+        and animation.get("required_capabilities") == ["motion_graphics", "storage"]
+        and {"llm_generation", "tts", "music_generation", "image_generation"}
+        <= set(animation.get("optional_capabilities") or []),
+        {
+            "required": (animation or {}).get("required_capabilities"),
+            "optional": (animation or {}).get("optional_capabilities"),
+        },
+    )
+
+    project = call(
+        base_url,
+        "POST",
+        "/api/projects",
+        {"title": f"动效验证 {datetime.now(UTC):%H:%M:%S}"},
+    )
+    run = call(
+        base_url,
+        "POST",
+        f"/api/projects/{project['project_id']}/runs",
+        {
+            "pipeline_key": "animation",
+            "raw_script": (
+                "视频制作正在变快。过去一周的成片，平均交付周期缩短了38%。"
+                "第一，脚本一次过。第二，素材自动归档。第三，成片可复算。"
+            ),
+            "target_platform": "douyin",
+            "aspect_ratio": "1:1",
+            "target_duration_seconds": 10,
+        },
+    )
+    run_id = run["run_id"]
+    started = call(base_url, "POST", f"/api/runs/{run_id}/start", {})
+    check(
+        "动效 run 先停在脚本关口（人工决定说什么）",
+        started.get("current_stage_key") == "script",
+        started.get("current_stage_key"),
+    )
+
+    call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/stages/script/review",
+        {"decision": "approved", "comment": "部署验证：文案确认"},
+    )
+    at_storyboard = call(base_url, "GET", f"/api/runs/{run_id}")
+    check(
+        "批准脚本后停在故事板关口",
+        at_storyboard.get("current_stage_key") == "motion_script",
+        at_storyboard.get("current_stage_key"),
+    )
+    artifacts = call(base_url, "GET", f"/api/runs/{run_id}/artifacts")
+    script_artifact = next(
+        (artifact for artifact in artifacts if artifact.get("artifact_type") == "motion_script"),
+        {},
+    )
+    script_payload = script_artifact.get("payload") or {}
+    scenes = script_payload.get("scenes") or []
+    templates = [scene.get("template") for scene in scenes]
+    duration_seconds = float(script_payload.get("duration_seconds") or 0.0)
+    tiled = (
+        bool(scenes)
+        and abs(float(scenes[0].get("start_seconds") or 0.0)) <= 0.01
+        and abs(float(scenes[-1].get("end_seconds") or 0.0) - duration_seconds) <= 0.01
+        and all(
+            abs(
+                float(scenes[index].get("start_seconds") or 0.0)
+                - float(scenes[index - 1].get("end_seconds") or 0.0)
+            )
+            <= 0.01
+            for index in range(1, len(scenes))
+        )
+    )
+    by_template = {
+        scene.get("template"): scene.get("content") or {} for scene in scenes
+    }
+    stat = by_template.get("stat") or {}
+    list_content = by_template.get("list") or {}
+    check(
+        "故事板由已批准台词编排：标题/数字/枚举/片尾四卡且平铺全程",
+        templates == ["title", "stat", "list", "outro"] and tiled,
+        {"templates": templates, "duration": duration_seconds},
+    )
+    check(
+        "数字与枚举从原句读出（38% + 三条枚举），不是编的",
+        stat.get("value") == 38.0
+        and stat.get("suffix") == "%"
+        and stat.get("label") == "平均交付周期缩短"
+        and list_content.get("items") == ["脚本一次过", "素材自动归档", "成片可复算"],
+        {"stat": stat, "items": list_content.get("items")},
+    )
+
+    call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/stages/motion_script/review",
+        {"decision": "approved", "comment": "部署验证：故事板确认"},
+    )
+    at_render = call(base_url, "GET", f"/api/runs/{run_id}")
+    artifacts = call(base_url, "GET", f"/api/runs/{run_id}/artifacts")
+    has_report = any(
+        artifact.get("artifact_type") == "motion_render_report" for artifact in artifacts
+    )
+    check(
+        "渲染关口不会伪造报告：未调用渲染前停在 render 且没有 motion_render_report",
+        at_render.get("current_stage_key") == "render" and not has_report,
+        {"stage": at_render.get("current_stage_key"), "report": has_report},
+    )
+
+    try:
+        call(
+            base_url,
+            "POST",
+            f"/api/runs/{run_id}/stages/render/review",
+            {"decision": "approved", "comment": "部署验证：还没有片子就想批"},
+        )
+        check(
+            "未渲染就直接批准 render 被拒（409 stage_outputs_missing）",
+            False,
+            "竟然通过了",
+        )
+    except ApiError as exc:
+        detail = exc.payload.get("detail") if isinstance(exc.payload, dict) else None
+        code = detail.get("code") if isinstance(detail, dict) else None
+        check(
+            "未渲染就直接批准 render 被拒（409 stage_outputs_missing）",
+            exc.status == 409 and code == "stage_outputs_missing",
+            f"HTTP {exc.status} code={code}",
+        )
+
+    script_artifact_id = str(script_artifact.get("artifact_id") or "")
+    rendered = call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/motion-render",
+        {
+            "motion_script_artifact_id": script_artifact_id,
+            "filename": "verify-motion.mp4",
+            "preset": "veryfast",
+        },
+        timeout=300,
+    )
+    asset = rendered.get("asset") or {}
+    report = (rendered.get("artifact") or {}).get("payload") or {}
+    output = report.get("output") or {}
+    timeline = report.get("timeline") or {}
+    frames = sum(
+        int(entry.get("frame_count") or 0) for entry in timeline.get("scenes") or []
+    )
+    check(
+        "渲染调用返回 invocation / rendered_video 资产 / 合规 motion_render_report",
+        (rendered.get("invocation") or {}).get("tool_key") == "local_motion_renderer"
+        and asset.get("asset_type") == "rendered_video"
+        and (rendered.get("artifact") or {}).get("artifact_type") == "motion_render_report"
+        and report.get("status") == "rendered"
+        and report.get("motion_script_artifact_id") == script_artifact_id,
+        {
+            "tool": (rendered.get("invocation") or {}).get("tool_key"),
+            "asset_type": asset.get("asset_type"),
+            "status": report.get("status"),
+        },
+    )
+    check(
+        "报告如实记录成片：帧数和等于总帧数、画布与脚本一致、H.264 yuv420p",
+        output.get("frame_count") == frames
+        and frames > 0
+        and output.get("width") == script_payload.get("width")
+        and output.get("height") == script_payload.get("height")
+        and output.get("fps") == script_payload.get("fps")
+        and output.get("codec") == "h264"
+        and output.get("pixel_format") == "yuv420p"
+        and int(output.get("file_size") or 0) > 0
+        and timeline.get("scene_count") == len(scenes)
+        and output.get("asset_id") == asset.get("asset_id"),
+        {
+            "frames": output.get("frame_count"),
+            "scene_frames": frames,
+            "size": output.get("file_size"),
+            "scene_count": timeline.get("scene_count"),
+        },
+    )
+    check(
+        "没有给音频时报告如实写无音轨（不假装混了音）",
+        (report.get("audio") or {}).get("has_audio") is False
+        and (report.get("audio") or {}).get("music_asset_id") is None
+        and (report.get("audio") or {}).get("narration_asset_id") is None,
+        report.get("audio"),
+    )
+
+    finished = call(
+        base_url,
+        "POST",
+        f"/api/runs/{run_id}/stages/render/review",
+        {"decision": "approved", "comment": "部署验证：成片确认"},
+    )
+    final = call(base_url, "GET", f"/api/runs/{run_id}")
+    final_artifacts = call(base_url, "GET", f"/api/runs/{run_id}/artifacts")
+    final_types = {artifact.get("artifact_type") for artifact in final_artifacts}
+    check(
+        "成片齐全后可批准 render 并走到 completed，产物含报告与发布包",
+        finished.get("current_stage_key") is None
+        and final.get("status") == "completed"
+        and {"motion_script", "motion_render_report", "publish_package"} <= final_types,
+        {"status": final.get("status"), "artifacts": sorted(final_types)},
+    )
+
+    try:
+        call(
+            base_url,
+            "POST",
+            f"/api/runs/{run_id}/motion-render",
+            {"motion_script_artifact_id": "artifact_not_in_this_run"},
+        )
+        check("渲染外来脚本被拒（400）", False, "竟然通过了")
+    except ApiError as exc:
+        check("渲染外来脚本被拒（400）", exc.status == 400, f"HTTP {exc.status}")
+    try:
+        call(
+            base_url,
+            "POST",
+            "/api/runs/run_missing_motion/motion-render",
+            {"motion_script_artifact_id": script_artifact_id},
+        )
+        check("渲染不存在的 run 返回 404", False, "竟然通过了")
+    except ApiError as exc:
+        check("渲染不存在的 run 返回 404", exc.status == 404, f"HTTP {exc.status}")
+
+
 # --------------------------------------------------------------------------- #
 
 
@@ -4313,6 +4594,7 @@ def main() -> int:
         verify_footage_search_and_montage(base_url)
         verify_research_stage(base_url)
         verify_reference_stage(base_url)
+        verify_motion_stage(base_url)
 
         print("\n=== 可直接在浏览器打开的地址 ===")
         print(f"  {base_url}/dashboard                                  （审核收件箱）")

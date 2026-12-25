@@ -22,7 +22,7 @@ Not for: an out-of-the-box desktop video editor — this is a server-side platfo
 ## Core Features
 
 **Pipelines and artifacts**
-- 10 pipelines: the formal `avatar_spokesperson` (digital-human spokesperson: brand ads, knowledge narration, product introductions), the compatibility key `spokesperson_ad` (draft), and 8 betas: `animated_explainer`, `source_clip_factory`, `screen_demo`, `hybrid_story`, `localization_dub`, plus three footage-cutting lines — `talking_head` (on-camera footage), `podcast_repurpose` (long audio), `cinematic` (mood-led cuts and trailers)
+- 12 pipelines: the formal `avatar_spokesperson` (digital-human spokesperson: brand ads, knowledge narration, product introductions), the compatibility key `spokesperson_ad` (draft), and 10 betas: `animated_explainer`, `source_clip_factory`, `screen_demo`, `hybrid_story`, `localization_dub`, `animation` (local kinetic typography, zero-key frame-by-frame render), plus four footage-cutting lines — `talking_head` (on-camera footage), `podcast_repurpose` (long audio), `cinematic` (mood-led cuts and trailers), and `documentary_montage` (local footage search to montage, zero-key)
 - Pipeline DSL v1: the pipeline definition is snapshotted onto each run, so later file edits never change historical runs
 - Artifact Schema Registry: `production_plan`, `spoken_script`, `shot_list`, `preflight_report`, `execution_plan`, `composition_graph` and friends are validated on write and carry `producer` / `lineage` / `derived_from` lineage
 - Run state machine: `pause` / `resume` / `cancel` / `rerun_stage` / `rerun_artifact` / `skip_optional_stage`; reruns may be issued from `completed`, and downstream passed gates reopen with an incremented round
@@ -312,7 +312,7 @@ Backups are `scripts/backup.sh` (dump + manifest + sha256; `.env` is deliberatel
 Tests:
 
 ```bash
-pytest                 # 812 tests
+pytest                 # 989 tests
 make lint              # ruff
 ```
 
@@ -323,8 +323,8 @@ apps/api/         FastAPI application (routes, middleware, domain logic)
 apps/worker/      Background-job worker (queue consumption, provider polling, FFmpeg)
 apps/web/         Built-in web workspace (FastAPI pages, no frontend build step)
 packages/         Domain packages: provider adapters, permissions, tool contracts
-pipelines/        Pipeline DSL definitions (10)
-tool_catalog/     Runtime tool catalog (26 tools)
+pipelines/        Pipeline DSL definitions (12)
+tool_catalog/     Runtime tool catalog (32 tools)
 sdk/python/       Python SDK (zero-dependency) + the s2v CLI
 sdk/typescript/   TypeScript SDK
 examples/         End-to-end examples for curl / Python / TypeScript
@@ -332,7 +332,7 @@ skills/           s2v-pipeline: a pipeline skill for AI tools like Claude Code /
 scripts/          backup.sh / restore.sh / deployment_preflight.py / verify_review_loop.py
 infra/            Dockerfiles, production compose, K8s manifests
 docs/             Architecture decisions, API stability contract, deployment runbook, version plans
-tests/            812 pytest tests
+tests/            989 pytest tests
 ```
 
 ## Documentation Index
@@ -360,10 +360,13 @@ tests/            812 pytest tests
 
 ## Version and License
 
-Release version **1.0.1** (2026-11-09), server API version **1.1.0** (compatibility policy: `docs/API_STABILITY.md`).
-This release ships: provider-credential maintenance in the browser (`/settings`), three footage-cutting
-pipelines (`talking_head` / `podcast_repurpose` / `cinematic`), and a decision audit log
-(`GET /api/runs/{run_id}/decision-log`).
+Release version **1.0.8** (2026-12-25), server API version **1.1.0** (compatibility policy: `docs/API_STABILITY.md`).
+This release ships the local motion-graphics line (`animation`): a declarative `motion_script`
+names templates and carries only words and numbers, while layout, easing, type scale and colour
+belong to the engine. Pillow draws every frame and FFmpeg encodes H.264 locally — no model, no API
+key, no network, and the same script renders to the same bytes. The `render` stage is a human gate
+whose report only the render call writes; a stage whose declared output is missing cannot be
+approved (409 `stage_outputs_missing`).
 Per-version changes, upgrade steps and known limitations are in [`docs/VERSIONS.md`](docs/VERSIONS.md) (Chinese).
 
 The database has 37 tables at migration head `20261109_0023`.

@@ -119,6 +119,7 @@ POLICY: dict[tuple[str, str], tuple[Permission, str]] = {
     ("POST", "/api/runs/{run_id}/quality-gates"): (Permission.RUN_WRITE, SCOPE_RUN),
     ("POST", "/api/runs/{run_id}/edit-tools"): (Permission.RUN_WRITE, SCOPE_RUN),
     ("POST", "/api/runs/{run_id}/compose"): (Permission.RUN_WRITE, SCOPE_RUN),
+    ("POST", "/api/runs/{run_id}/motion-render"): (Permission.RUN_WRITE, SCOPE_RUN),
     ("POST", "/api/runs/{run_id}/media-analysis"): (Permission.RUN_WRITE, SCOPE_RUN),
     # P6 imports footage into the run's assets, so it asks for the asset write
     # seat rather than the generic run write one.
